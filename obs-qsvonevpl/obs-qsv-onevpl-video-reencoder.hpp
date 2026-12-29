@@ -63,7 +63,6 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
-// Dynamically resolved FFmpeg API — all pointers filled from OBS's loaded DLLs
 struct ffmpeg_api {
   // avformat
   decltype(&avformat_open_input) avformat_open_input = nullptr;
@@ -108,8 +107,6 @@ struct ffmpeg_api {
   decltype(&sws_scale) sws_scale = nullptr;
   decltype(&sws_freeContext) sws_freeContext = nullptr;
 
-  // optional — hardware decoding (QSV / CUDA / D3D11VA).  Resolved without
-  // failing the API load; StartEncoding() skips the hw paths when absent.
   decltype(&av_hwdevice_ctx_create) av_hwdevice_ctx_create = nullptr;
   decltype(&av_hwframe_transfer_data) av_hwframe_transfer_data = nullptr;
   decltype(&av_buffer_unref) av_buffer_unref = nullptr;
@@ -118,8 +115,6 @@ struct ffmpeg_api {
 
 bool LoadFFmpegAPI(ffmpeg_api &ff);
 
-// Video re-encoder dialog — toolbar tool for re-encoding video files using
-// the current QSV encoder configuration.
 class ReEncodeDialog : public QDialog {
   Q_OBJECT
 
@@ -140,9 +135,7 @@ private slots:
   void OnStartStop();
 
 public:
-  // Encoding context — exposed to output callbacks (static functions in .cpp)
   struct ReEncodeCtx {
-    // FFmpeg input
     AVFormatContext *in_fmt_ctx = nullptr;
     int video_stream_idx = -1;
     int audio_stream_idx = -1;
@@ -153,7 +146,6 @@ public:
     // system-memory target when the decoder runs on the GPU (hw download)
     AVFrame *hw_frame = nullptr;
 
-    // FFmpeg output
     AVFormatContext *out_fmt_ctx = nullptr;
     AVStream *out_video_stream = nullptr;
     AVStream *out_audio_stream = nullptr;
@@ -191,18 +183,15 @@ public:
   ReEncodeCtx m_Ctx;
 
 private:
-  // OBS pipeline objects
   video_t *m_Video = nullptr;
   obs_encoder_t *m_Encoder = nullptr;
   obs_output_t *m_Output = nullptr;
 
-  // FFmpeg API
   ffmpeg_api m_FF;
 
   std::thread m_FeedThread;
   std::atomic<bool> m_Encoding{false};
 
-  // Encoder config (from active QSV encoder or profile config)
   std::string m_EncoderID;
   obs_data_t *m_EncoderSettings = nullptr;
   int m_Width = 0;
@@ -236,5 +225,4 @@ private:
   void FeedThreadMain();
 };
 
-// output is registered here so obs_output_create can find it
 void RegisterReEncoder();

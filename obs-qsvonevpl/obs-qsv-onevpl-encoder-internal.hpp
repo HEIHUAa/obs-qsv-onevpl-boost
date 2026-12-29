@@ -27,10 +27,7 @@ mfxStatus EncodeFrameSystemMemory(mfxU64 TS, uint8_t **FrameData,
   void UpdateROIRegions(const std::vector<encoder_params::roi_region> &Regions,
                          mfxU16 Mode);
 
-  // Exposed for the offline re-encoder so it can pull encoded bitstream
-  // frames from the async pipeline without changing the normal OBS path.
   mfxStatus SyncAndSwapPendingTask(mfxBitstream **Bitstream);
-  
 
   // Drain the encoder and return each completed bitstream one by one.
   // Returns MFX_ERR_NONE with *Bitstream set, or MFX_ERR_MORE_DATA when done.
@@ -67,7 +64,7 @@ void InitSystemMemorySurfacePool();
   void ReleaseTaskPool();
   mfxStatus ChangeBitstreamSize(mfxU32 NewSize);
   mfxStatus GetFreeTaskIndex(int *TaskID);
-  int GetFreeTaskIndex(); // obs-qsv11 style: no-arg, no QSVSyncTaskID advance
+  int GetFreeTaskIndex();  // Find free task slot without advancing QSVSyncTaskID
   mfxStatus EncodeFrameRetryLoop(mfxFrameSurface1 *Surface,
                                   mfxEncodeCtrl *Ctrl, int TaskID,
                                   mfxU32 MaxRetries = 200);
@@ -79,13 +76,10 @@ void InitSystemMemorySurfacePool();
 
   mfxStatus Drain();
 
-  // Pipelined flush state for DrainAndRetrieveBitstream (offline re-encoder /
-  // sysmem warm-up).  Flush submits must happen WHILE pool ops are still in
-  // flight: the driver either accepts them (healthy LA) or rejects them with
-  // DEVICE_FAILED (EncTools HW lookahead).  A flush submitted with the pool
-  // drained (encoder quiesced at EOS) is accepted and then NEVER completes,
-  // wedging Close() — so once the driver refuses once, never probe it when
-  // quiesced.
+  // Pipelined flush state for DrainAndRetrieveBitstream (offline re-encoder / sysmem warm-up).
+  // Flush submits must happen WHILE pool ops are in flight: healthy LA accepts them, EncTools HW LA
+  // rejects with DEVICE_FAILED. A flush sent with pool quiesced is accepted and NEVER completes
+  // (wedging Close()), so once refused, never probe a quiesced session again.
   struct FlushSlot {
     mfxBitstream Bs{};
     std::vector<mfxU8> Storage;
@@ -105,16 +99,14 @@ void InitSystemMemorySurfacePool();
   // accepted-but-stuck ops we walked away from; their session must not be
   // Close()d (it would hang) — ClearData leaks it instead
   size_t m_FlushAbandonedOps{0};
-  // Drop all in-flight flush ops and re-arm the flush — call after a
-  // successful encoder Reset (warm-up, reconfigure) and in ClearData.
+  // Re-arm per-pipeline flush state after successful Reset (and clear in ClearData).
+  // m_FlushRefusedOnce and m_FlushAbandonedOps intentionally survive.
   void ResetFlushState();
   size_t CountPendingTasks();
 
   void DisableVPP();
 
   void WarmUpEncoder();
-  // sysmem path: submit dummy frames synchronously, then Reset so the real
-  // stream starts from a warm pipeline with a clean IDR
   void WarmUpSystemMemoryPipeline();
 
   template <typename T>
@@ -185,8 +177,6 @@ private:
   MFXVideoParam QSVProcessingParams{};
   MFXEncodeCtrl QSVEncodeCtrlParams{};
 
-  mfxExtVppAuxData* QSVProcessingAuxData{};
-  
   mfxFrameAllocRequest QSVAllocateRequest{};
 
   bool QSVUseSystemMemoryPath{};
@@ -198,17 +188,13 @@ private:
   std::vector<SystemMemSurface> QSVSystemMemPool;
   mfxU16 QSVSystemMemPoolSize{};
 
-  // Lookahead state derived from the final encode params at init.
-  // Drives the warm-up skip and the Lookahead+EncTools VIDEO_MEMORY force.
   bool m_LookaheadActive{false};
   mfxU16 m_LookaheadDepth{0};
   void DeriveLookaheadState();
 
   bool QSVIsTextureEncoder{};
-  // Tracks whether a drain marker has been submitted for offline re-encoder.
   bool m_DrainSubmitted{false};
-  // Set when the hardware device fails (MFX_ERR_DEVICE_FAILED).
-  // Skip drain/encode ops in cleanup to avoid double-crash on a dead device.
+  // MFX_ERR_DEVICE_FAILED seen: cleanup skips drain/encode on dead device to avoid double-crash.
   bool m_DeviceFailed{false};
   // Set when a drain sync point refuses to complete even after retries.
   // The driver pipeline is wedged at that point — calling MFXVideoENCODE_Close
@@ -218,9 +204,7 @@ private:
   // ClearData took the leak path — ~QSVEncoder's second ClearData must not
   // run the normal teardown (device release froze OBS on the wedged GPU)
   bool m_SessionLeaked{false};
-  // Count of MFX_ERR_MORE_DATA returns on EncodeFrameAsync submit. With
-  // lookahead enabled this is normal back-pressure: the driver has buffered
-  // the frame and will encode it later — the frame is NOT lost.
+  // MFX_ERR_MORE_DATA submit count: lookahead back-pressure (frame buffered by driver, NOT lost).
   mfxU32 m_SubmitSkipCount{0};
   mfxMemoryInterface *QSVMemoryInterface{};
 
@@ -237,7 +221,7 @@ private:
   mfxU32 QSVProcessingRefCount{};
 
   mfxSyncPoint QSVProcessingSyncPoint{};
-  
+
   enum class AdditionalFourCC {
     MFX_FOURCC_IMC3 = MFX_MAKEFOURCC('I', 'M', 'C', '3'),
     MFX_FOURCC_YUV400 = MFX_MAKEFOURCC('4', '0', '0', 'P'),
@@ -248,10 +232,8 @@ private:
     MFX_FOURCC_RGBP24 = MFX_MAKEFOURCC('R', 'G', 'B', 'P'),
   };
 
-  // ROI (Region of Interest) data for per-frame encoding control
   std::vector<encoder_params::roi_region> CachedROIRegions;
   mfxU16 CachedROIMode{};
-  // ROI log per encoder instance (not shared across instances)
   bool ROIFirstLogDone = false;
 
   // AV1 segmentation map. Must stay alive — mfxExtAV1Segmentation::SegmentIds points into it.
@@ -273,9 +255,8 @@ private:
   };
 
   QPFrameStats FrameQPStats;
-  bool QPStatsEnabled = true; // cached from InputParams for Drain path
+  bool QPStatsEnabled = true;
 
-  // frame-level statistics (MAD, PSNR, bitrate, BRC panic)
   struct StatsFrameType {
     uint64_t count = 0;
     uint64_t totalBytes = 0;
@@ -288,29 +269,23 @@ private:
     uint64_t totalFrames = 0;
     uint64_t totalPanicFrames = 0;
     uint64_t totalBytes = 0;
-    bool hasMAD = false;   // set to true if any frame had non-zero MAD
-    bool hasPSNR = false;  // set to true if any frame had MSE data
+    bool hasMAD = false;
+    bool hasPSNR = false;
   };
   FrameStats Stats;
-  bool FrameStatsEnabled = false; // cached from InputParams
+  bool FrameStatsEnabled = false;
 
-  // One mfxExtEncodedFrameInfo per task, attached to each task's
-  // bitstream so the encoder fills in frame-level QP after encode.
   std::vector<mfxExtEncodedFrameInfo> QSVTaskEncodedInfo;
   // Each task's bitstream.ExtParam points into the array below.
   std::vector<mfxExtBuffer *> QSVTaskEncodedExtPtr;
 
-  // One mfxExtQualityInfoOutput per task for MSE/PSNR reporting.
-  // Attached to the same bitstream alongside EncodedFrameInfo.
   std::vector<mfxExtQualityInfoOutput> QSVTaskQualityInfo;
   // Flat storage for multi-buffer ExtParam arrays.
   // Each task gets 2 consecutive slots: [encInfo, qualityInfo].
   mutable std::vector<mfxExtBuffer *> QSVTaskExtParamBuf;
 
-  // per-frame QP tracking
   static constexpr size_t QSV_SEI_EXTRA = 1024; // extra bytes per task for SEI injection
 
-  // custom coding options, deferred logging
   struct CustomCodingOptionEntry {
     int LineNo;
     std::string Scope;
@@ -327,7 +302,6 @@ private:
   void UpdateFrameStats(mfxU16 frameType, uint64_t bytes, mfxU32 mad,
                         mfxU16 brcPanic, const double psnr[3]);
 
-  // QP stats SEI injection — appends user_data_unregistered SEI per frame
   static constexpr uint8_t QP_SEI_UUID[16] = {
       0xe7, 0xa5, 0xa8, 0xd0, 0x6b, 0x3c, 0x4c, 0x2e,
       0x9f, 0x1d, 0x8a, 0x5b, 0x7c, 0x9d, 0x3f, 0x1a};
@@ -335,5 +309,5 @@ private:
   void AppendQpSeiToBitstream(mfxBitstream &bs);
 
   std::vector<uint8_t> QpStatsSeiBuffer; // last appended SEI NAL
-  std::string QpSeiPayload;              // reused buffer for SEI payload
+  std::string QpSeiPayload;
 };

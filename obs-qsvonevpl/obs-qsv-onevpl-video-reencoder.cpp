@@ -40,7 +40,6 @@ static void dbglog(const char *fmt, ...) {
 
 static const char *const REENCODE_OUTPUT_ID = "qsv_reencode_output";
 
-// Per-output context — passed to output callbacks via void *data
 struct reencode_output_ctx {
   obs_output_t *output;
   ReEncodeDialog *dialog;
@@ -49,9 +48,7 @@ struct reencode_output_ctx {
   bool stop_thread_active = false;
 };
 
-// FFmpeg API — resolved from OBS's loaded DLLs at runtime
-
-// get a module handle for an already-loaded DLL by base name + version range
+// FFmpeg functions resolved at runtime from OBS's already-loaded DLLs (no import-library linking).
 static HMODULE GetLoadedModule(const wchar_t *baseName, int minVer, int maxVer)
 {
   wchar_t name[64];
@@ -95,7 +92,6 @@ bool LoadFFmpegAPI(ffmpeg_api &ff)
 
   bool ok = true;
 
-  // avutil
   ok = ok && ResolveFunc(avutil, "av_mallocz", ff.av_mallocz);
   ok = ok && ResolveFunc(avutil, "av_frame_alloc", ff.av_frame_alloc);
   ok = ok && ResolveFunc(avutil, "av_frame_free", ff.av_frame_free);
@@ -109,7 +105,6 @@ bool LoadFFmpegAPI(ffmpeg_api &ff)
   ff.av_packet_free = reinterpret_cast<decltype(ff.av_packet_free)>(
       GetProcAddress(avutil, "av_packet_free"));
 
-  // avcodec
   ok = ok && ResolveFunc(avcodec, "avcodec_find_decoder", ff.avcodec_find_decoder);
   ok = ok && ResolveFunc(avcodec, "avcodec_find_decoder_by_name", ff.avcodec_find_decoder_by_name);
   ok = ok && ResolveFunc(avcodec, "avcodec_alloc_context3", ff.avcodec_alloc_context3);
@@ -162,7 +157,6 @@ bool LoadFFmpegAPI(ffmpeg_api &ff)
     return false;
   }
 
-  // avformat
   ok = ok && ResolveFunc(avformat, "avformat_open_input", ff.avformat_open_input);
   ok = ok && ResolveFunc(avformat, "avformat_close_input", ff.avformat_close_input);
   ok = ok && ResolveFunc(avformat, "avformat_find_stream_info", ff.avformat_find_stream_info);
@@ -177,7 +171,6 @@ bool LoadFFmpegAPI(ffmpeg_api &ff)
   ok = ok && ResolveFunc(avformat, "av_interleaved_write_frame", ff.av_interleaved_write_frame);
   ok = ok && ResolveFunc(avformat, "av_find_best_stream", ff.av_find_best_stream);
 
-  // swscale
   ok = ok && ResolveFunc(swscale, "sws_getContext", ff.sws_getContext);
   ok = ok && ResolveFunc(swscale, "sws_scale", ff.sws_scale);
   ok = ok && ResolveFunc(swscale, "sws_freeContext", ff.sws_freeContext);
@@ -333,8 +326,6 @@ static obs_output_info reencode_output_info = {
     .encoded_packet = reencode_output_encoded_packet,
 };
 
-// encoder config loading
-
 static enum AVCodecID EncoderIDToAVCodecID(const std::string &id)
 {
   if (id.find("h264") != std::string::npos)
@@ -348,7 +339,6 @@ static enum AVCodecID EncoderIDToAVCodecID(const std::string &id)
   return AV_CODEC_ID_NONE;
 }
 
-// strip "_tex" suffix to get the frame (non-texture) encoder ID
 static std::string ToFrameEncoderID(const std::string &id)
 {
   if (id.ends_with("_tex"))
@@ -370,7 +360,6 @@ static enum AVPixelFormat ReEncodeGetHWFormat(AVCodecContext *avctx,
   return AV_PIX_FMT_NONE;
 }
 
-// try to read encoder config from the active recording encoder
 bool ReEncodeDialog::LoadEncoderConfigFromActive()
 {
   extern std::mutex EncoderDataMapMutex;
@@ -407,7 +396,6 @@ bool ReEncodeDialog::LoadEncoderConfigFromActive()
   return false;
 }
 
-// fallback: read from OBS profile config files
 bool ReEncodeDialog::LoadEncoderConfigFromFile()
 {
   config_t *config = obs_frontend_get_profile_config();
@@ -517,7 +505,6 @@ ReEncodeDialog::ReEncodeDialog(QWidget *Parent)
   outputLayout->addWidget(browseOutputBtn);
   mainLayout->addLayout(outputLayout);
 
-  // always reloaded when encoding starts — no manual refresh button
   ConfigGroup = new QGroupBox(obs_module_text("ReEncoderConfig"), this);
   auto *configLayout = new QVBoxLayout(ConfigGroup);
   ConfigLabel = new QLabel(this);
@@ -586,7 +573,7 @@ void ReEncodeDialog::UpdateProgress(int64_t Current, int64_t Total)
   static thread_local int64_t lastCount = 0;
   static thread_local bool hasLast = false;
   static thread_local std::chrono::steady_clock::time_point lastTime{};
-  constexpr int64_t REPORT_STEP = 15; // frames between UI updates
+  constexpr int64_t REPORT_STEP = 15;
   // New encoding run: reset the throttle state (Current restarts from 0)
   if (Current < lastReported) {
     lastReported = -1;
@@ -596,7 +583,6 @@ void ReEncodeDialog::UpdateProgress(int64_t Current, int64_t Total)
     return;
   lastReported = Current;
 
-  // Instantaneous encode speed (frames/s) over the reporting window
   double fps = 0.0;
   auto now = std::chrono::steady_clock::now();
   if (hasLast) {
@@ -809,8 +795,6 @@ bool ReEncodeDialog::StartEncoding()
                              m_FF.av_hwframe_transfer_data &&
                              m_FF.av_buffer_unref && m_FF.av_frame_unref;
 
-    // one attempt: alloc context, attach optional hw device, open; on
-    // failure everything is released so the next option can be tried
     auto tryOpen = [&](const AVCodec *codec, AVHWDeviceType hwType,
                        AVPixelFormat wantFmt) -> bool {
       AVBufferRef *device = nullptr;
@@ -898,7 +882,6 @@ bool ReEncodeDialog::StartEncoding()
     dbglog("[QSV VPL ReEncoder] DEBUG: decoder opened OK (%s)", decoderName);
   }
 
-  // 5. Find audio stream (optional)
   m_Ctx.audio_stream_idx = m_FF.av_find_best_stream(m_Ctx.in_fmt_ctx, AVMEDIA_TYPE_AUDIO,
                                                        -1, -1, nullptr, 0);
   if (m_Ctx.audio_stream_idx >= 0) {
@@ -907,7 +890,6 @@ bool ReEncodeDialog::StartEncoding()
     AppendLog("No audio stream (video-only output)");
   }
 
-  // 6. Allocate frames
   dbglog("[QSV VPL ReEncoder] DEBUG: allocating frames...");
   m_Ctx.decoded_frame = m_FF.av_frame_alloc();
   m_Ctx.nv12_frame = m_FF.av_frame_alloc();
@@ -948,7 +930,6 @@ bool ReEncodeDialog::StartEncoding()
     if (m_EncoderSettings) {
       obs_data_apply(encSettings, m_EncoderSettings);
     }
-    // override resolution to match input
     obs_data_set_int(encSettings, "width", srcWidth);
     obs_data_set_int(encSettings, "height", srcHeight);
 
@@ -1027,8 +1008,6 @@ bool ReEncodeDialog::StartEncoding()
     // after its first keyframe — the feed thread writes the header lazily
   }
 
-  // 12. Start OBS output (this internally initializes encoder, starts encoding,
-  //     and begins data capture)
   dbglog("[QSV VPL ReEncoder] About to start OBS output...");
   if (!obs_output_start(m_Output)) {
     blog(LOG_ERROR, "[QSV VPL ReEncoder] obs_output_start failed");
@@ -1039,7 +1018,6 @@ bool ReEncodeDialog::StartEncoding()
 
   AppendLog(QString("Encoding started: %1 -> %2").arg(inputPath, outputPath));
 
-  // 13. Start feed thread
   m_Encoding = true;
   SetUIEnabled(false);
   StartStopBtn->setText(obs_module_text("ReEncoderStop"));
@@ -1091,7 +1069,6 @@ void ReEncodeDialog::StopEncoding()
   if (!m_Encoding)
     return;
 
-  // user stop: only signal the feed thread if it isn't already stopping
   bool wasUserStop = !m_Ctx.stop_requested;
   if (wasUserStop) {
     AppendLog("Stopping...");
@@ -1104,9 +1081,6 @@ void ReEncodeDialog::StopEncoding()
     m_Ctx.pkt_cv.wait(lock, [this] { return m_Ctx.encoder_done; });
   }
 
-  // obs_output_stop() is async; its "stop" signal (see reencode_output_stopped)
-  // fires once the encoder is shut down and releases the feed thread to write
-  // the tail packets and trailer
   if (m_Output) {
     obs_output_stop(m_Output);
     obs_output_release(m_Output);
@@ -1135,8 +1109,6 @@ void ReEncodeDialog::StopEncoding()
   ProgressBar->setValue(0);
   AppendLog("Encoding stopped");
 }
-
-// feed thread: decodes/feeds video, muxes encoded packets and audio
 
 void ReEncodeDialog::FeedThreadMain()
 {
@@ -1203,10 +1175,6 @@ void ReEncodeDialog::FeedThreadMain()
     // (non-monotonic DTS) instead of failing the whole encode.
     int64_t lastVideoDts = INT64_MIN;
 
-    // mux one encoded video packet; encoder PTS/DTS arrive in {1/fps} ticks
-    // but the MP4 muxer picks a finer stream time_base (e.g. 1/15360), so
-    // every packet must be rescaled or the video plays far too fast.  also
-    // flushes buffered audio whose PTS is due before this frame's
     auto muxVideoPacket = [&](ReEncodeCtx::Packet &encPkt) -> bool {
       if (!writeHeaderOnce())
         return false;
@@ -1226,9 +1194,6 @@ void ReEncodeDialog::FeedThreadMain()
       if (encPkt.keyframe)
         outPkt->flags |= AV_PKT_FLAG_KEY;
 
-      // Skip packets the muxer would reject (EINVAL: DTS going backwards or
-      // PTS < DTS) so one bad packet — e.g. stale-timestamp warm-up leakage —
-      // cannot fail the whole encode.
       if (outPkt->dts < lastVideoDts || outPkt->pts < outPkt->dts) {
         AppendLog(QString("WARNING: skipping video packet with non-monotonic "
                           "timestamps (pts=%1 dts=%2, last dts=%3)")
@@ -1247,7 +1212,6 @@ void ReEncodeDialog::FeedThreadMain()
         return false;
       }
 
-      // Write buffered audio packets with PTS <= this video frame's PTS
       if (ctx.out_audio_stream && !ctx.audio_packets.empty()) {
         int64_t videoPtsNs = ff.av_rescale_q(encPkt.pts, encTb, {1, 1000000000});
         auto it = ctx.audio_packets.begin();
@@ -1272,8 +1236,6 @@ void ReEncodeDialog::FeedThreadMain()
       return true;
     };
 
-    // process one decoded frame: convert/pass-through, feed OBS, mux.
-    // at loop scope: used by both the main loop and the EOF drain loop
     auto processFrame = [&]() -> bool {
           AVFrame *srcF = ctx.decoded_frame;
           // Hardware decoders output GPU surfaces — download to system
@@ -1361,8 +1323,6 @@ void ReEncodeDialog::FeedThreadMain()
               dbglog("[QSV VPL ReEncoder] backpressure stall timeout at frame %lld, resuming feed",
                      (long long)ctx.frames_fed.load());
           }
-          // wait for a slot rather than dropping a frame — a dropped frame
-          // in an offline re-encode is corruption
           while (!video_output_lock_frame(m_Video, &vf, 1, ptsNs)) {
             if (ctx.stop_requested)
               return true;
@@ -1389,7 +1349,6 @@ void ReEncodeDialog::FeedThreadMain()
           video_output_unlock_frame(m_Video);
           ctx.frames_fed++;
 
-          // Process available encoded packets (non-blocking)
           {
             std::unique_lock lock(ctx.pkt_mutex);
             while (!ctx.pkt_queue.empty()) {
@@ -1471,7 +1430,6 @@ void ReEncodeDialog::FeedThreadMain()
           break;
 
       } else if (inPkt->stream_index == ctx.audio_stream_idx) {
-        // audio: buffer for later muxing
         if (ctx.out_audio_stream) {
           AVPacket *audioPkt = ff.av_packet_alloc();
           ff.av_packet_move_ref(audioPkt, inPkt);
@@ -1574,7 +1532,7 @@ void ReEncodeDialog::FeedThreadMain()
           lastEncoded = cur;
           lastProgress = std::chrono::steady_clock::now();
         } else if (std::chrono::steady_clock::now() - lastProgress > 2s) {
-          break; // stalled — remaining frames live in the lookahead window
+          break;
         }
       }
       int64_t delivered = obs_encoder_get_encoded_frames(m_Encoder);
@@ -1613,7 +1571,6 @@ void ReEncodeDialog::FeedThreadMain()
       }
     }
 
-    // Collect remaining encoded packets flushed by obs_output_stop
     {
       std::unique_lock lock(ctx.pkt_mutex);
       while (!ctx.pkt_queue.empty()) {

@@ -39,7 +39,7 @@ ROIDialog::ROIDialog(QWidget *Parent)
   PreviewWidget->setMinimumSize(1, 1);
   PreviewWidget->setStyleSheet("background-color: black;");
   PreviewLayout->addWidget(PreviewWidget);
-  MainLayout->addWidget(PreviewGroup, 1); // give preview most vertical space
+  MainLayout->addWidget(PreviewGroup, 1);
 
   auto *ControlsLayout = new QHBoxLayout();
   ROIEnableCheck = new QCheckBox(obs_module_text("ROIEnabled"), this);
@@ -94,10 +94,8 @@ ROIDialog::ROIDialog(QWidget *Parent)
     UpdatePreviewFromText();
   });
 
-  // event filter handles preview widget resize
   PreviewWidget->installEventFilter(this);
 
-  // forces obs_display to redraw every ~100ms
   RefreshTimer->setInterval(100);
   connect(RefreshTimer, &QTimer::timeout, this, [this]() {
     ForceRefreshPreview();
@@ -212,7 +210,7 @@ void ROIDialog::ForceRefreshPreview() {
   {
     std::lock_guard<std::mutex> lock(m_CacheMutex);
     if (m_GridCacheHash == 0)
-      return; // nothing to draw — skip the pointless toggle
+      return;
   }
   // Toggle enabled state to force obs_display to re-evaluate and redraw
   obs_display_set_enabled(PreviewDisplay, false);
@@ -264,7 +262,6 @@ void ROIDialog::PreviewDraw(void *param, uint32_t cx, uint32_t cy) {
   dialog->DrawROIOverlay(cx, cy, ovi);
 }
 
-// draw the ROI rects (all share the same viewport mapping)
 static void DrawROIRects(
     const std::vector<encoder_params::roi_region> &Rects,
     float vp_x, float vp_y, float vp_w, float vp_h,
@@ -317,7 +314,6 @@ static void DrawROIRects(
 
   size_t vertIdx = 0;
   for (auto &r : Rects) {
-    // map from output resolution to preview widget pixel coords
     float x1 = vp_x + (float)r.Left * (vp_w / out_w);
     float y1 = vp_y + (float)r.Top * (vp_h / out_h);
     float x2 = vp_x + (float)r.Right * (vp_w / out_w);
@@ -342,7 +338,6 @@ static void DrawROIRects(
   gs_load_vertexbuffer(*CachedVB);
   size_t rectIdx = 0;
   for (auto &r : Rects) {
-    // Recompute geometry to mirror the fill pass above (skip same rects)
     float x1 = vp_x + (float)r.Left * (vp_w / out_w);
     float y1 = vp_y + (float)r.Top * (vp_h / out_h);
     float x2 = vp_x + (float)r.Right * (vp_w / out_w);
@@ -359,13 +354,13 @@ static void DrawROIRects(
     bool isBetter = (mode == 0) ? (r.DeltaQP > 0) : (r.DeltaQP < 0);
     float absVal = (float)std::abs(r.DeltaQP);
     float intensity = std::min(absVal / dynMaxAbs, 1.0f);
-    intensity = std::max(intensity, 0.3f); // minimum visibility
+    intensity = std::max(intensity, 0.3f);
     vec4 color;
     vec4_zero(&color);
     if (isBetter)
-      vec4_set(&color, 0.1f * (1.0f - intensity), intensity, 0.1f, 0.35f); // Green = better
+      vec4_set(&color, 0.1f * (1.0f - intensity), intensity, 0.1f, 0.35f);
     else
-      vec4_set(&color, intensity, 0.1f, 0.1f, 0.35f); // Red = worse
+      vec4_set(&color, intensity, 0.1f, 0.1f, 0.35f);
 
     gs_effect_set_vec4(color_param, &color);
     gs_draw(GS_TRISTRIP, static_cast<uint32_t>(rectIdx * 4), 4);
@@ -445,7 +440,6 @@ void ROIDialog::DrawROIOverlay(uint32_t cx, uint32_t cy,
   }
 
   if (!cacheHit) {
-    // convert normalized regions to pixel (inside lock for data integrity)
     mfxU16 outW = (mfxU16)ovi.output_width;
     mfxU16 outH = (mfxU16)ovi.output_height;
     std::vector<encoder_params::roi_region> regions;
@@ -455,7 +449,6 @@ void ROIDialog::DrawROIOverlay(uint32_t cx, uint32_t cy,
                                      outW, outH);
     }
 
-    // expand gradient regions
     regions = ExpandGradientRegions(regions, outW, outH);
 
     // segment the output grid at region edges to resolve overlaps
@@ -494,7 +487,6 @@ void ROIDialog::DrawROIOverlay(uint32_t cx, uint32_t cy,
     if (!useSegmented)
       drawRects = regions;
 
-    // store in cache (guarded — UI thread may invalidate concurrently)
     {
       std::lock_guard<std::mutex> lock(m_CacheMutex);
       m_GridCacheHash = newHash;
@@ -503,7 +495,6 @@ void ROIDialog::DrawROIOverlay(uint32_t cx, uint32_t cy,
     }
   }
 
-  // viewport mapping, same as PreviewDraw
   float out_w = (float)ovi.output_width;
   float out_h = (float)ovi.output_height;
   float base_w = (float)ovi.base_width;
@@ -519,7 +510,6 @@ void ROIDialog::DrawROIOverlay(uint32_t cx, uint32_t cy,
                &m_CachedVB, &m_CachedVBCapacity, previewMode);
 }
 
-// serialize normalized regions to UI text, with 4 gradient values if HasGradient
 static std::string RegionsToUIFormat(
     const std::vector<encoder_params::normalized_roi_region> &Regions) {
   std::string text;
@@ -559,9 +549,8 @@ void ROIDialog::SetUIFromGlobalConfig() {
   m_IsSettingText = false;
 }
 
-// parse text into normalized ROI regions. Format: "L T R B DQP" or
-// "L T R B DQP GradL GradT GradR GradB [Steps]"; values 0.0-1.0, gradients
-// outward only, default Steps=3 (7x7 grid).
+// Format: "L T R B DQP" or "L T R B DQP GradL GradT GradR GradB [Steps]"; coords 0.0-1.0,
+// Grad* outward magnitudes, default Steps=3 (7x7 grid).
 static std::vector<encoder_params::normalized_roi_region> ParseROIText(
     const std::string &Text) {
   std::vector<encoder_params::normalized_roi_region> result;
@@ -606,16 +595,13 @@ static std::vector<encoder_params::normalized_roi_region> ParseROIText(
 }
 
 void ROIDialog::UpdatePreviewFromText() {
-  // suppress re-entrant call: SetUIFromGlobalConfig → setPlainText →
-  // textChanged; the mutex is already held, re-locking would deadlock
   if (m_IsSettingText)
     return;
 
   auto normRegions = ParseROIText(ROITextEdit->toPlainText().toStdString());
-  mfxU16 mode = (mfxU16)ModeGroup->checkedId(); // 0=Priority, 1=DeltaQP, matches VPL API
+  mfxU16 mode = (mfxU16)ModeGroup->checkedId();
   bool enabled = ROIEnableCheck->isChecked();
 
-  // Update GlobalROIConfig for DrawROIOverlay to pick up
   {
     std::lock_guard<std::mutex> lock(GlobalROIConfigMutex);
     GlobalROIConfig.NormalizedRegions = normRegions;
@@ -645,7 +631,7 @@ void ROIDialog::LoadROIData() {
 
 void ROIDialog::SaveROIData() {
   auto normRegions = ParseROIText(ROITextEdit->toPlainText().toStdString());
-  mfxU16 mode = (mfxU16)ModeGroup->checkedId(); // 0=Priority, 1=DeltaQP, matches VPL API
+  mfxU16 mode = (mfxU16)ModeGroup->checkedId();
   bool enabled = ROIEnableCheck->isChecked();
 
   // Always save normalized regions to global config (resolution-independent)
@@ -656,7 +642,6 @@ void ROIDialog::SaveROIData() {
     GlobalROIConfig.Enabled = enabled;
   }
 
-  // Save to each active encoder's persistent settings (per-profile/scene)
   {
     std::lock_guard<std::mutex> lock(EncoderDataMapMutex);
     for (auto &pair : EncoderDataMap) {
@@ -664,7 +649,6 @@ void ROIDialog::SaveROIData() {
     }
   }
 
-  // ALSO save to file for reliable persistence across OBS restarts
   SaveROIConfigToFile();
 
   ApplyROIToAllActiveEncoders(normRegions, mode, enabled);
@@ -705,7 +689,6 @@ void ROIDialog::OnToggleAlwaysOnTop(Qt::CheckState State) {
 // track the active ROI dialog instance so we can refresh it on profile change
 static ROIDialog *ActiveDialog = nullptr;
 
-// frontend event callback: reload ROI config when OBS profile changes
 static void OnFrontendEvent(obs_frontend_event Event, void *) {
   if (Event != OBS_FRONTEND_EVENT_PROFILE_CHANGED)
     return;

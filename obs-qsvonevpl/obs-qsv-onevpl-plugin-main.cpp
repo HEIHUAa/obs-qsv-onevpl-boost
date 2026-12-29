@@ -118,12 +118,7 @@ void ReleaseGlobalLoader() {
   }
 }
 
-// Deep VPL warm-up: trigger GPU shader JIT per codec so the first recording
-// doesn't pay the ~250ms cost. Surface-level warm-up is done by per-recording
-// WarmUpEncoder().
-
-// Probe VP9 via VPL Query. obs-qsv-test.exe doesn't check VP9 on Windows, so
-// SupportVP9 is always false there. We query directly and patch AdaptersInfo.
+// Probe VP9 via VPL Query directly: obs-qsv-test.exe doesn't check VP9 on Windows, so SupportVP9 is false there.
 static bool ProbeVP9Support() {
   mfxLoader Loader = nullptr;
   {
@@ -170,6 +165,9 @@ static bool ProbeVP9Support() {
   }
   return anySupportsVP9;
 }
+
+// Deep VPL warm-up: trigger GPU shader JIT per codec so first recording avoids ~250ms cost.
+// Surface-level warm-up is done per recording by WarmUpEncoder().
 
 static void DeepWarmUpVPL() {
   mfxLoader Loader = nullptr;
@@ -278,7 +276,6 @@ bool obs_module_load([[maybe_unused]] void) {
     InitGlobalLoader();
   }
 
-  // VP9: obs-qsv-test.exe does not probe VP9, so query VPL directly.
   bool SupportVP9 = false;
   if (SupportAVC || SupportAV1 || SupportHEVC) {
     InitGlobalLoader();
@@ -299,7 +296,6 @@ bool obs_module_load([[maybe_unused]] void) {
     StartCapabilityProbeThread();
   }
 
-  // Tools menu, only when the frontend API is available
   RegisterROIEditor();
 
   RegisterReEncoder();
@@ -308,7 +304,6 @@ bool obs_module_load([[maybe_unused]] void) {
 }
 
 void obs_module_unload(void) {
-  // join the probe thread before the DLL is unloaded
   JoinCapabilityProbeThread();
   ReleaseGlobalLoader();
 }

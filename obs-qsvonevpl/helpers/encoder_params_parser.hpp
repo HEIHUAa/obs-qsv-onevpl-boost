@@ -8,7 +8,6 @@ extern "C" {
 #include <obs-module.h>
 }
 
-// Forward declaration from obs-qsv-onevpl-plugin-init.hpp
 mfxU16 QueryPlatformCodeName();
 
 #include <algorithm>
@@ -18,7 +17,6 @@ mfxU16 QueryPlatformCodeName();
 #include <string_view>
 #include <utility>
 
-// Map string to value via compile-time lookup table.
 template <typename T, size_t N>
 static inline std::optional<T> MapString(
     std::string_view key, const std::pair<std::string_view, T> (&map)[N]) {
@@ -192,11 +190,6 @@ static constexpr std::pair<std::string_view, int> kLookaheadDSMap[] = {
     {"1X", 0},
     {"2X", 1},
     {"4X", 2},
-};
-
-static constexpr std::pair<std::string_view, bool> kLowPowerMap[] = {
-    {"ON", true},
-    {"OFF", false},
 };
 
 static constexpr std::pair<std::string_view, int> kTrellisMap[] = {
@@ -376,6 +369,19 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
   const char *RDOData = obs_data_get_string(Settings, "rdo");
   const char *TrellisData = obs_data_get_string(Settings, "trellis");
   int NumRefFrameData = static_cast<int>(obs_data_get_int(Settings, "num_ref_frame"));
+  // Keep num_ref_frame equal to max(P, BL0, BL1) for DPB-based consumers.
+  const bool PreciseRefActiveData =
+      obs_data_get_bool(Settings, "ref_active_precise");
+  int RefActivePL0Data =
+      static_cast<int>(obs_data_get_int(Settings, "ref_active_pl0"));
+  int RefActiveBL0Data =
+      static_cast<int>(obs_data_get_int(Settings, "ref_active_bl0"));
+  int RefActiveBL1Data =
+      static_cast<int>(obs_data_get_int(Settings, "ref_active_bl1"));
+  if (PreciseRefActiveData) {
+    NumRefFrameData =
+        std::max({RefActivePL0Data, RefActiveBL0Data, RefActiveBL1Data});
+  }
 #ifndef QSV_UHD600_SUPPORT
   const char *GlobalMotionBiasAdjustmentData =
       obs_data_get_string(Settings, "global_motion_bias_adjustment");
@@ -474,11 +480,8 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
   const char *VPPFRCData =
       obs_data_get_string(Settings, "vpp_frc");
 
-  // "AUTO" -> 0 (auto path), else the Intel implementation index selected in
-  // the "Select GPU" dropdown (legacy numeric profiles handled inside)
   int GPUNumData = GPUNumFromSettings(Settings);
 
-  // 1. TargetUsage
   if (auto v = MapString(TargetUsageData, kTargetUsageMap))
     Params.TargetUsage = *v;
 
@@ -510,7 +513,6 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
 
   Params.WeightedPred = ParseWeightedPredMode(WeightedPredData);
 
-  // MaxFrameSizeMode: 0=auto, 1=all, 2=per_type
   {
     auto svMode = std::string_view(MaxFrameSizeModeData);
     if (svMode == "per_type") {
@@ -550,10 +552,8 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
       Params.BRCPanicMode = true;
     else if (sv == "OFF") {
 #if defined(_WIN32)
-      // Windows DDI marks BRCPanicMode=OFF unsupported
-      // (mfx_h264_enc_common_hw.cpp:4737-4745); the UI only offers AUTO/ON
-      // and migrates stale OFF to AUTO -- treat OFF as AUTO here too instead
-      // of passing the panic-disable path through.
+      // Windows DDI marks BRCPanicMode=OFF unsupported (mfx_h264_enc_common_hw.cpp:4737-4745);
+      // treat stale OFF as AUTO (UI only offers AUTO/ON).
 #else
       Params.BRCPanicMode = false;
 #endif
@@ -601,8 +601,6 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
     if (std::string_view(CodecProfileTierData) == "main") {
       Params.CodecProfileTier = MFX_TIER_HEVC_MAIN;
     } else {
-      // Mirror the live encoder logic: fall back to Main Tier on pre-Skylake
-      // platforms where High Tier is not supported.
       mfxU16 platformCode = QueryPlatformCodeName();
       bool highTierUnsupported = platformCode != 0 &&
                                  platformCode < MFX_PLATFORM_SKYLAKE;
@@ -684,7 +682,8 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
                     Params.GlobalMotionBiasAdjustment);
 #endif
 
-  auto svLookahead = std::string_view(LookaheadData);
+  auto svLookahead = std::string_view(LookaheadData ? LookaheadData : "");
+  Params.Lookahead = false;
   if (svLookahead == "HQ") {
     Params.Lookahead = true;
     int Depth = static_cast<int>(obs_data_get_int(Settings, "la_depth"));
@@ -703,8 +702,6 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
     Params.Lookahead = false;
   }
 
-  // LookAheadDS is AVC-only (mfxExtCodingOptionDDI); drop stale non-AVC
-  // config values so they never reach CO2.LookAheadDS.
   if (Codec == QSV_CODEC_AVC) {
     if (auto v = MapString(LookaheadDSData, kLookaheadDSMap))
       Params.LookAheadDS = *v;
@@ -714,8 +711,8 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
       {"ON", true},
       {"OFF", false},
   };
-  if (auto v = MapString(IntraRefEncodingData, kIntraRefEncodingMap))
-    Params.IntraRefEncoding = *v;
+  Params.IntraRefEncoding =
+      MapString(IntraRefEncodingData, kIntraRefEncodingMap).value_or(false);
 
   if (std::string_view(IntraRefTypeData) == "VERTICAL")
     Params.IntraRefType = MFX_REFRESH_VERTICAL;
@@ -737,8 +734,16 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
   ParseOptionalBool(AdaptiveCQMData, Params.AdaptiveCQM);
 #endif
 
-  if (auto v = MapString(LowPowerData, kLowPowerMap))
-    Params.Lowpower = *v;
+  {
+    const std::string_view lp(LowPowerData ? LowPowerData : "");
+    if (lp == "ON") {
+      Params.Lowpower = true;
+    } else if (lp == "OFF") {
+      Params.Lowpower = false;
+    } else {
+      Params.Lowpower = std::nullopt;
+    }
+  }
 
   ParseOptionalBool(RDOData, Params.RDO);
 
@@ -775,7 +780,6 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
   if (auto v = MapString(ScalingModeData, kScalingModeMap))
     Params.VPPScalingMode = *v;
 
-  // stale vpp_out_width/height must not apply when scaling is OFF
   if (std::string_view(ScalingModeData) != "OFF") {
     int64_t VPPOutWidthData = obs_data_get_int(Settings, "vpp_out_width");
     int64_t VPPOutHeightData = obs_data_get_int(Settings, "vpp_out_height");
@@ -877,6 +881,10 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
   Params.KeyIntSec = static_cast<mfxU16>(KeyIntervalData);
   Params.ICQQuality = static_cast<mfxU16>(ICQQualityData);
   Params.NumRefFrame = static_cast<mfxU16>(NumRefFrameData);
+  Params.PreciseRefActive = PreciseRefActiveData;
+  Params.NumRefActiveP = static_cast<mfxU16>(std::max(RefActivePL0Data, 0));
+  Params.NumRefActiveBL0 = static_cast<mfxU16>(std::max(RefActiveBL0Data, 0));
+  Params.NumRefActiveBL1 = static_cast<mfxU16>(std::max(RefActiveBL1Data, 0));
   Params.IntraRefCycleSize = static_cast<mfxU16>(IntraRefCycleSizeData);
   Params.IntraRefQPDelta = static_cast<mfxI16>(IntraRefQPDeltaData);
 
@@ -940,8 +948,7 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
     }
     if (qm == 6) {
       H264ScalingLists cl;
-      // Each qm_* box is optional: filled lists are used, missing ones fall
-      // back to the driver default. Values are space-separated, 1..255,
+      // Each qm_* list is optional (missing = driver default): space-separated values 1..255,
       // exact count (16 or 64) required.
       auto fillList = [&]<size_t N>(
                           const char *key,
@@ -966,7 +973,7 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
       const int gran = static_cast<int>(
           obs_data_get_int(Settings, "qm_granularity"));
       bool any = false;
-      if (gran <= 0) {  // 2 lists: 4x4 + 8x8, shared across I/P & chroma
+      if (gran <= 0) {
         if (fillList("qm_4x4", cl.Intra4x4Y)) {
           cl.Inter4x4Y = cl.Intra4x4Y;
           cl.Intra4x4Cb = cl.Intra4x4Cr = cl.Intra4x4Y;
@@ -977,7 +984,7 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
           cl.Inter8x8 = cl.Intra8x8;
           any = true;
         }
-      } else if (gran == 1) {  // 4 lists: I/P separated, chroma copies luma
+      } else if (gran == 1) {
         if (fillList("qm_i4", cl.Intra4x4Y)) {
           cl.Intra4x4Cb = cl.Intra4x4Cr = cl.Intra4x4Y;
           any = true;
@@ -988,7 +995,7 @@ static inline void ParseEncoderParamsFromObsData(obs_data_t *Settings,
         }
         any |= fillList("qm_i8", cl.Intra8x8);
         any |= fillList("qm_p8", cl.Inter8x8);
-      } else {  // full set: luma 4x4/8x8 by I/P + chroma 4x4 by I/P
+      } else {
         any |= fillList("qm_i4y", cl.Intra4x4Y);
         any |= fillList("qm_p4y", cl.Inter4x4Y);
         any |= fillList("qm_i8y", cl.Intra8x8);

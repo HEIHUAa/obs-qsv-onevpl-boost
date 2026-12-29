@@ -135,8 +135,6 @@ bool PlatformSupportsMirrorVPP();
 bool PlatformSupportsPercEncVPP();
 static bool PlatformSupportsMCTFVPP();
 static bool PlatformSupportsLowPowerBFrames();
-// defined after ResolveAutoProbeSlot/UIProbeSlot; consumed by
-// IsFeatureSupported("texture_encode") below.
 static bool TextureEncodeAvailable();
 
 // UI-side per-GPU accessors, defined below this TU's probe infrastructure;
@@ -151,14 +149,7 @@ static bool PlatformSupportsLowPowerBFramesUI();
 
 static bool IsFeatureSupported(const char *PropertyName) {
   const std::string_view prop{PropertyName};
-  // probed / OS-scoped features; names come from the Feat() conds in
-  // helpers/encoder_option_rules.hpp -- all resolved against the adapter
-  // picked in the "Select GPU" dropdown (UIProbeSlot)
   if (prop == "texture_encode") {
-    // Which encoder kind will this configuration produce?  Mirrors the checks
-    // of InitTextureEncoder below (adapter/GPU/codec gates plus the OBS
-    // texture-sharing switches).  False == the frame-import encoder, whose
-    // session has no D3D11 device (see the AVC EncTools rows in kRules).
     return TextureEncodeAvailable();
   }
   if (prop == "vpp_image_stab")
@@ -321,8 +312,6 @@ static int IntelOrdinalOf(size_t DxgiIndex) {
 
 static int ResolveAutoProbeSlot(enum codec_enum Codec) {
     const auto CodecOK = [&](size_t i) {
-        // AVC/HEVC only need any Intel card, mirroring the runtime's
-        // plain IsIntel fallback; AV1/VP9 additionally check codec support
         return (Codec != QSV_CODEC_AV1 || AdaptersInfo[i].SupportAV1) &&
                (Codec != QSV_CODEC_VP9 || AdaptersInfo[i].SupportVP9);
     };
@@ -346,7 +335,7 @@ static int ResolveAutoProbeSlot(enum codec_enum Codec) {
         }
     }
     if (Chosen == SIZE_MAX)
-        return 0; // no known capable Intel adapter -> default slot
+        return 0;
     return std::min(IntelOrdinalOf(Chosen), kProbeSlots - 1);
 }
 
@@ -365,21 +354,13 @@ static int UIProbeSlot() {
 // ParamsVisibilityModifier, read by TextureEncodeAvailable() below.
 static std::atomic<int> UISelectedCodec{-1};
 
-// Will this output run the texture (zero-copy) encoder instead of the
-// frame-import one?  Mirrors InitTextureEncoder's gates in order
-// (obs-qsv-onevpl-plugin-init.cpp, InitTextureEncoder), so a rule that depends
-// on the session kind can never disagree with the encoder OBS actually creates:
-//   (1) render adapter outside the probe table  -> frame import
-//   (2) render adapter is not Intel             -> frame import
-//   (3) a non-automatic "Select GPU"            -> frame import
-//   (4) OBS texture sharing off for this codec  -> frame import
-// (1)+(2) are the "app not on intel GPU" branch, (3) is the custom-GPU branch.
-// The codec-support branch there (AV1/VP9 pinned to a card that lacks it) is
-// already folded into AdaptersInfo/ResolveAutoProbeSlot, not repeated here.
+// True if this output runs the texture (zero-copy) encoder rather than frame import. Mirrors InitTextureEncoder
+// gates in order so session-kind rules agree with the encoder OBS creates:
+//   (1) render adapter outside probe table -> frame import   (2) render adapter not Intel -> frame import
+//   (3) non-AUTO Select GPU -> frame import                   (4) codec's OBS texture sharing off -> frame import
+// Codec-support fallback (AV1/VP9 on incapable card) is folded into AdaptersInfo/ResolveAutoProbeSlot.
 static bool TextureEncodeAvailable() {
 #if !defined(_WIN32) && !defined(_WIN64)
-    // InitTextureEncoder bails out on non-Windows ("unsupported platform for
-    // texture encode"), so every session there is a frame-import session.
     return false;
 #else
     obs_video_info OVI{};
@@ -400,15 +381,10 @@ static bool TextureEncodeAvailable() {
 #endif
 }
 
-// UI variant of QueryPlatformCodeName(): reflects the selected GPU
 static mfxU16 QueryUIPlatformCodeName() {
     const int Slot = UIProbeSlot();
-    // sync fallback: the properties dialog can open before the background
-    // probe thread finishes, and platformCode==0 then evaluates platform
-    // gates as "supported" -- the gray state only corrects itself after the
-    // user edits some unrelated control, which re-runs this cascade.
-    // ProbePlatformCodeName is mutex-guarded and memoized per slot, so this
-    // blocks at most once per adapter.
+    // Sync fallback: dialog may open before background probe finishes, and platformCode==0 would evaluate
+    // platform gates as supported. ProbePlatformCodeName is mutex-guarded and memoized, so blocks at most once.
     if (!QSVPlatformProbed[Slot].load(std::memory_order_acquire))
         ProbePlatformCodeName(Slot);
     return CachedQSVPlatformCode[Slot].load(std::memory_order_acquire);
@@ -475,14 +451,12 @@ static bool ProbeDenoise2VPPOnce(int ImplIdx = 0) {
   return ok;
 }
 
-// runtime (auto/default = implementation #0) accessor
 static bool PlatformSupportsDenoise2VPP() {
   if (Denoise2Known[0].load(std::memory_order_acquire))
     return Denoise2Supported[0].load(std::memory_order_acquire);
-  return true; // unknown yet — assume capable
+  return true;
 }
 
-// UI accessor: follows the adapter picked in the "Select GPU" dropdown
 static bool PlatformSupportsDenoise2VPPUI() {
   const int Slot = UIProbeSlot();
   if (Denoise2Known[Slot].load(std::memory_order_acquire))
@@ -490,8 +464,6 @@ static bool PlatformSupportsDenoise2VPPUI() {
   return true;
 }
 
-// VPP filter support — probed in background, read-only from UI; defaults to
-// enabled until known.
 enum class VPPFilterId : uint8_t { ImageStab = 0, FRC, Mirror, PercEnc, Count };
 static constexpr mfxU32 kVPPFilterBuffers[] = {
     MFX_EXTBUFF_VPP_IMAGE_STABILIZATION,
@@ -500,7 +472,7 @@ static constexpr mfxU32 kVPPFilterBuffers[] = {
 #ifdef ONEVPL_EXPERIMENTAL
     MFX_EXTBUFF_VPP_PERC_ENC_PREFILTER,
 #else
-    0, // not probed in non-experimental builds
+    0,
 #endif
 };
 static_assert(std::size(kVPPFilterBuffers) ==
@@ -608,7 +580,7 @@ static bool GetVPPFilterCacheSlot(VPPFilterId Id, int Slot) {
   if (VPPFilterKnownMask[Slot].load(std::memory_order_acquire) & Bit)
     return (VPPFilterSupportedMask[Slot].load(std::memory_order_acquire) &
             Bit) != 0;
-  return true; // unknown yet — assume capable
+  return true;
 }
 
 bool PlatformSupportsImageStabVPP() {
@@ -627,7 +599,6 @@ bool PlatformSupportsPercEncVPP() {
   return GetVPPFilterCacheSlot(VPPFilterId::PercEnc, 0);
 }
 
-// UI accessors: follow the adapter picked in the "Select GPU" dropdown
 static bool GetVPPFilterCacheUI(VPPFilterId Id) {
   return GetVPPFilterCacheSlot(Id, UIProbeSlot());
 }
@@ -656,7 +627,7 @@ static bool PlatformSupportsPercEncVPPUI() {
 // Gen12-LP too but its CodeName (55) sorts above every Arc platform.
 static bool PlatformSupportsMCTFVPP() {
 #ifdef QSV_UHD600_SUPPORT
-  return false; // legacy libmfx 1.x build has no MCTF option at all
+  return false;
 #else
   const mfxU16 code = QueryUIPlatformCodeName();
   return code == 0 ||
@@ -733,19 +704,14 @@ static bool ProbeLowPowerBFramesOnce(int ImplIdx = 0) {
   return ok;
 }
 
-// runtime (auto/default = implementation #0) accessor
 static bool PlatformSupportsLowPowerBFrames() {
   if (LowPowerBFramesKnown[0].load(std::memory_order_acquire))
     return LowPowerBFramesSupported[0].load(std::memory_order_acquire);
-  return true; // unknown yet — assume capable
+  return true;
 }
 
-// UI accessor: follows the adapter picked in the "Select GPU" dropdown
 static bool PlatformSupportsLowPowerBFramesUI() {
   const int Slot = UIProbeSlot();
-  // same probe race as QueryUIPlatformCodeName(): the b_frames gray rule
-  // depends on this result and the optimistic default hides the conflict
-  // until the user edits some unrelated control
   if (!LowPowerBFramesKnown[Slot].load(std::memory_order_acquire))
     ProbeLowPowerBFramesOnce(Slot);
   if (LowPowerBFramesKnown[Slot].load(std::memory_order_acquire))
@@ -831,15 +797,13 @@ static bool ProbeIntraRefreshOnce(codec_enum Codec, int ImplIdx = 0) {
   return ok;
 }
 
-// runtime (auto/default = implementation #0) accessor
 bool PlatformSupportsIntraRefreshEncode(codec_enum Codec) {
   const int Idx = (Codec == QSV_CODEC_HEVC) ? 1 : 0;
   if (IntraRefreshKnown[Idx][0].load(std::memory_order_acquire))
     return IntraRefreshSupported[Idx][0].load(std::memory_order_acquire);
-  return true; // unknown yet; driver falls back at runtime
+  return true;
 }
 
-// UI accessor: follows the adapter picked in the "Select GPU" dropdown
 static bool PlatformSupportsIntraRefreshEncodeUI(codec_enum Codec) {
   const int Idx = (Codec == QSV_CODEC_HEVC) ? 1 : 0;
   const int Slot = UIProbeSlot();
@@ -950,9 +914,6 @@ static void RunCapabilityProbeWorker() {
          ok ? "supported" : "unsupported", ms);
   }
 
-  // Multi-GPU: probe every Intel adapter so the "Select GPU" dropdown can
-  // show correct gray states for any selection the moment it is changed.
-  // Slot 0 was just probed above; cover the remaining implementation indices.
   for (const auto &Gpu : GetIntelGpuList()) {
     if (Gpu.ImplIndex <= 0 || Gpu.ImplIndex >= kProbeSlots)
       continue;
@@ -998,14 +959,12 @@ static void RunCapabilityProbeWorker() {
 static std::thread CapabilityProbeThread;
 static std::atomic<bool> CapabilityProbeStarted{false};
 
-// Called from obs_module_load; starts the probe thread once per process.
 void StartCapabilityProbeThread() {
   if (CapabilityProbeStarted.exchange(true, std::memory_order_acq_rel))
     return;
   CapabilityProbeThread = std::thread(RunCapabilityProbeWorker);
 }
 
-// Called from obs_module_unload; joins the probe thread before DLL unload.
 void JoinCapabilityProbeThread() {
   if (CapabilityProbeStarted.load(std::memory_order_acquire) &&
       CapabilityProbeThread.joinable())
@@ -1013,7 +972,7 @@ void JoinCapabilityProbeThread() {
 }
 
 enum class TargetUsageUIMode {
-    Full,   // all 7 TU entries
+    Full,
     Three,  // collapsed to effective TU1/TU4/TU7
     Five,   // extended HEVC: effective TU1/TU2/TU4/TU6/TU7
 };
@@ -1101,6 +1060,8 @@ static void SetDefaultEncoderParams(obs_data_t *Settings,
   obs_data_set_default_int(Settings, "async_depth", 4);
 
   obs_data_set_default_string(Settings, "intra_ref_encoding", "OFF");
+  // Must match the first entry ("ON") of qsv_params_condition_tristate.
+  obs_data_set_default_string(Settings, "low_power", "ON");
   obs_data_set_default_string(Settings, "low_delay_brc", "OFF");
   obs_data_set_default_string(Settings, "low_delay_hrd", "OFF");
   obs_data_set_default_string(Settings, "skip_frame", "AUTO");
@@ -1117,6 +1078,10 @@ static void SetDefaultEncoderParams(obs_data_t *Settings,
   obs_data_set_default_string(Settings, "mbbrc", "AUTO");
   obs_data_set_default_string(Settings, "trellis", "AUTO");
   obs_data_set_default_int(Settings, "num_ref_frame", Codec == QSV_CODEC_VP9 ? 1 : 4);
+  obs_data_set_default_bool(Settings, "ref_active_precise", false);
+  obs_data_set_default_int(Settings, "ref_active_pl0", 0);
+  obs_data_set_default_int(Settings, "ref_active_bl0", 0);
+  obs_data_set_default_int(Settings, "ref_active_bl1", 0);
   #ifndef QSV_UHD600_SUPPORT
   obs_data_set_default_string(Settings, "global_motion_bias_adjustment",
                               "AUTO");
@@ -1208,7 +1173,6 @@ static void SetDefaultEncoderParams(obs_data_t *Settings,
 
   obs_data_set_default_string(Settings, "weighted_pred", "AUTO");
 
-  // AV1 coding options default to AUTO (driver decides)
   obs_data_set_default_string(Settings, "av1_cdef", "AUTO");
   obs_data_set_default_string(Settings, "av1_restoration", "AUTO");
   obs_data_set_default_string(Settings, "av1_loop_filter", "AUTO");
@@ -1217,7 +1181,7 @@ static void SetDefaultEncoderParams(obs_data_t *Settings,
   obs_data_set_default_string(Settings, "av1_segmentation", "OFF");
   obs_data_set_default_string(Settings, "av1_interp_filter", "DEFAULT");
 
-  obs_data_set_default_bool(Settings, "qp_statistics", true);
+  obs_data_set_default_bool(Settings, "qp_statistics", false);
   obs_data_set_default_bool(Settings, "video_header_hex_dump", false);
   obs_data_set_default_bool(Settings, "frame_statistics", false);
 }
@@ -1258,15 +1222,12 @@ static bool ParamsVisibilityModifier(obs_properties_t *Properties,
   const auto codec = static_cast<codec_enum>(
       reinterpret_cast<intptr_t>(obs_properties_get_param(Properties)));
 
-  // re-point every UI-side capability check at the GPU the dialog now shows
   {
     const int GpuSel = GPUNumFromSettings(Settings);
     UISelectedGpuImpl.store(GpuSel > 0 ? GpuSel : -1,
                             std::memory_order_release);
     UIAutoProbeSlotCache.store(ResolveAutoProbeSlot(codec),
                                std::memory_order_release);
-    // TextureEncodeAvailable() (IsFeatureSupported) needs the codec; the
-    // FeatureFn signature carries no context, so stash it here.
     UISelectedCodec.store(static_cast<int>(codec), std::memory_order_release);
   }
 
@@ -1286,8 +1247,6 @@ static bool ParamsVisibilityModifier(obs_properties_t *Properties,
     Coerced = true;
   }
 
-  // Backward compat: migrate the old adaptive_max_frame_size toggle to the
-  // max_frame_size_mode keys before the table reads them.
   if (obs_data_get_string(Settings, "max_frame_size_mode")[0] == '\0') {
     const int64_t oldVal =
         obs_data_get_int(Settings, "adaptive_max_frame_size");
@@ -1300,6 +1259,16 @@ static bool ParamsVisibilityModifier(obs_properties_t *Properties,
     Coerced = true;
   }
 
+  // Mirror hidden num_ref_frame to max(P, BL0, BL1) for DPB-based rules and MaxDecFrameBuffering.
+  if (obs_data_get_bool(Settings, "ref_active_precise")) {
+    const int64_t PreciseMax =
+        std::max({obs_data_get_int(Settings, "ref_active_pl0"),
+                  obs_data_get_int(Settings, "ref_active_bl0"),
+                  obs_data_get_int(Settings, "ref_active_bl1")});
+    if (obs_data_get_int(Settings, "num_ref_frame") != PreciseMax)
+      obs_data_set_int(Settings, "num_ref_frame", PreciseMax);
+  }
+
   // LP lookahead rides the driver-managed hardware path; an explicit
   // EncTools config next to it just gets rejected, keep the two exclusive.
   if (std::string_view(obs_data_get_string(Settings, "lookahead")) == "LP" &&
@@ -1308,8 +1277,6 @@ static bool ParamsVisibilityModifier(obs_properties_t *Properties,
     Coerced = true;
   }
 
-  // Legacy denoise dropdown (no Denoise2): fold the richer modes onto the
-  // one value the old pipeline understands.
   if (!PlatformSupportsDenoise2VPPUI()) {
     const auto mode =
         std::string_view(obs_data_get_string(Settings, "denoise_mode"));
@@ -1319,7 +1286,6 @@ static bool ParamsVisibilityModifier(obs_properties_t *Properties,
     }
   }
 
-  // HEVC High Tier only exists on SKL+; snap stale values back to main.
   const mfxU16 platformCode = QueryUIPlatformCodeName();
   if (platformCode != 0 && platformCode < MFX_PLATFORM_SKYLAKE) {
     if (auto *tier = obs_properties_get(Properties, "hevc_tier")) {
@@ -1332,37 +1298,22 @@ static bool ParamsVisibilityModifier(obs_properties_t *Properties,
     }
   }
 
-  // Groups are always visible since the use_advanced toggle was removed.
+  // Force legacy advanced groups visible (old use_advanced toggle removed).
   for (const char *g : {"group_enc_tools", "group_ref_motion",
                         "group_intra_refresh", "group_misc", "group_debug"}) {
     if (auto *p = obs_properties_get(Properties, g))
       obs_property_set_visible(p, true);
   }
 
-  // Everything else is table-driven: docs/option-dependency-matrix.md is the
-  // human-readable twin of kRules (helpers/encoder_option_rules.hpp).  Hide
-  // rows handle parent/child dependencies (with value snap-back via their
-  // neutral), Gray rows handle driver-level conflicts by disabling the
-  // control while keeping the user value.
   bool VisibleGray = false;
   const std::string sig = qsv_rules::ApplyToProperties(
       Properties, Settings, codec, IsFeatureSupported, &VisibleGray);
 
-  // OBS rebuilds the WHOLE properties page whenever a modified callback
-  // returns true, and that rebuild is the per-edit UI stutter -- skip it when
-  // nothing needs it.  Three conditions force it:
-  //  1. the computed visual state actually changed (signature differs), or
-  //  2. this pass rewrote a stored value (Coerced): the coerced widget still
-  //     shows the user's original value until a rebuild resyncs it, or
-  //  3. any visible control is currently disabled (VisibleGray): the frontend
-  //     reacts to every control edit (properties-view.cpp: SignalChanged ->
-  //     OBSBasicSettings OutputsChanged -> UpdateMultitrackVideo) and its
-  //     streamEncoderProps->SetDisabled(disable_video) call force-enables
-  //     every child widget via Qt setDisabled(false), wiping the gray state
-  //     applied above.  obs_property_modified runs AFTER that wipe, so while
-  //     visible gray state exists the rebuild is the only way to restore it.
-  //     When nothing is grayed the wipe lands on already-enabled widgets and
-  //     the rebuild can be skipped (smooth value edits).
+  // Returning true rebuilds the whole properties page (per-edit UI stutter); skip when safe. Force rebuild:
+  //  1. visual signature changed, or 2. Coerced: widget still displays pre-coercion value, or 3. VisibleGray:
+  //     OBS's edit path (properties-view.cpp SignalChanged -> OutputsChanged -> UpdateMultitrackVideo) calls
+  //     SetDisabled(disable_video) which Qt setDisabled(false)s every child BEFORE obs_property_modified runs,
+  //     wiping gray state. When nothing is grayed the wipe only hits enabled widgets and rebuild is unneeded.
   static std::unordered_map<const obs_properties_t *, std::string>
       s_lastAppliedState;
   auto it = s_lastAppliedState.find(Properties);
@@ -1371,48 +1322,30 @@ static bool ParamsVisibilityModifier(obs_properties_t *Properties,
   return stateChanged || Coerced || VisibleGray;
 }
 
-// ---- Tool-space presets ----------------------------------------------------
-//
-// The preset list is the explicit cross product
-//     速率模式 x {高质量, 低延迟, 超低延迟} x LowPower ON/OFF
-// (see EncoderPreset.Tooltip); every preset pins the rate control mode named
-// in its label and adapts every other tool option to the codec it runs under
-// (AVC / HEVC / AV1 -- codec-specific options included).  Rule citations
-// refer to docs/option-dependency-matrix.md.
-//
-// A preset NEVER touches: bitrate magnitudes (bitrate / max_bitrate /
-// buffer_size), quality factors (cqp / qpi / qpp / qpb / icq_quality /
-// qvbr_quality / min_qp / max_qp / accuracy / convergence), target usage,
-// profile / tier / level, keyframe interval, async depth, VPP, GPU selection,
-// quant matrices, chroma QP offset, ROI, custom coding options, intra
-// refresh, HME family, max frame size, HRD switches, lookahead DS, AV1
-// screen content / super-res / error-resilient / segmentation.
-//
-// 低延迟 / 超低延迟 mean STREAMING latency, not quality: only the
-// latency-bearing structure changes (B frames, lookahead, Enctools, GOP
-// adaptivity, scenario hint).  In-loop tools (SAO / GPB / CDEF / trellis /
-// RDO / CQM / transform skip / deblocking) add zero frame delay and stay ON
-// in every preset -- occupancy is the user's business, regulated via target
-// usage.  LowPower is an independent axis: the OFF (full-quality) and ON
-// (VDEnc) paths sit in different compression tiers, hence the explicit
-// ON/OFF variants of every preset.
+// ---- Tool-space presets ----
+// Presets = RC mode x {HighQuality, LowLatency, UltraLowLatency} x LowPower ON/OFF (see EncoderPreset tooltip);
+// each pins its labeled RC and adapts tools per codec (AVC/HEVC/AV1). Citations: docs/option-dependency-matrix.md.
+// Presets NEVER touch: bitrate magnitudes (bitrate/max_bitrate/buffer_size), quality factors (cqp/qpi/qpp/qpb/
+// icq_quality/qvbr_quality/min_qp/max_qp/accuracy/convergence), TU, profile/tier/level, keyframe interval,
+// async depth, VPP, GPU selection, QM, chroma QP offset, ROI, custom coding options, intra refresh, HME,
+// max frame size, HRD switches, lookahead DS, AV1 screen-content/super-res/error-resilient/segmentation.
+// Low latency = STREAMING latency, not quality: only latency-bearing structure changes (B frames, LA,
+// EncTools, GOP adaptivity, scenario). In-loop tools (SAO/GPB/CDEF/trellis/RDO/CQM/transform skip/deblock)
+// add zero frame delay and stay ON in all tiers; TU regulates occupancy. LowPower is an independent axis.
 enum class PresetTier { HighQuality, LowLatency, UltraLowLatency };
 
 struct RCPresetEntry {
-  const char *Id;         // dropdown value
-  const char *LocaleKey;  // dropdown label
-  const char *RC;         // rate_control pinned by the preset
+  const char *Id;
+  const char *LocaleKey;
+  const char *RC;
   PresetTier Tier;
   bool LowPower;
 };
 
-// The full matrix: every rate control mode x {高质量, 低延迟, 超低延迟} x
-// LowPower ON/OFF, in the user-approved composition -- CQP and ICQ are
-// quality-factor modes with no BRC machinery to trade, so they only carry
-// the High Quality tier; VCM is latency-native, so it only carries the two
-// latency tiers.  Rows are filtered per codec by
-// RCPresetSupportedForCodec() (AVBR is AVC-only, VCM not on Arc Windows,
-// QVBR not on Gen9.5 Windows / UHD600, none of them on AV1).
+// RC x {HighQuality, LowLatency, UltraLowLatency} x LowPower ON/OFF. CQP/ICQ have no BRC to trade
+// (HighQuality only); VCM is latency-native (latency tiers only). Filtered per codec by
+// RCPresetSupportedForCodec (AVBR AVC-only, VCM not Arc Win, QVBR not Gen9.5 Win/UHD600, none AV1;
+// watch: vpl-gpu-rt 26.3.5 caps-gated AV1 QVBR, see option-dependency-matrix).
 static const RCPresetEntry kRCPresets[] = {
     {"cbr_hq_off", "PresetCBRHQOff", "CBR", PresetTier::HighQuality, false},
     {"cbr_ll_off", "PresetCBRLLOff", "CBR", PresetTier::LowLatency, false},
@@ -1507,12 +1440,9 @@ static void ApplyRCPreset(obs_data_t *Settings, enum codec_enum Codec,
   const bool HQ = Tier == PresetTier::HighQuality;
   const bool ULL = Tier == PresetTier::UltraLowLatency;
 
-  // Rule-gated RC families (docs/option-dependency-matrix.md):
-  //   Enctools    -- G25 whitelist CBR/VBR (+AVBR AVC-only, +QVBR where the
-  //                  codec offers it; VCM and CQP/ICQ excluded)
-  //   LowDelayBRC -- G12 VBR family only (the AV1 TCBRC flavor is VBR-only);
-  //                  CBR is deliberately excluded
-  //   MBBRC       -- G17 hidden for CQP/VCM, so only set where it is visible
+  // Rule-gated RC families (docs/option-dependency-matrix.md): Enctools = CBR/VBR (+AVBR AVC-only, +QVBR
+  // where offered; no VCM/CQP/ICQ); LowDelayBRC = VBR family only (AV1 TCBRC VBR-only, CBR excluded);
+  // MBBRC hidden for CQP/VCM so only set when visible.
   const bool EnctoolsRC =
       !strcmp(RC, "CBR") || !strcmp(RC, "VBR") ||
       (!IsAV1 && !strcmp(RC, "QVBR")) || (IsAVC && !strcmp(RC, "AVBR"));
@@ -1529,7 +1459,6 @@ static void ApplyRCPreset(obs_data_t *Settings, enum codec_enum Codec,
       obs_data_set_string(Settings, Entry.first, Entry.second);
   };
 
-  // The preset pins its own rate control mode (it is part of the label).
   obs_data_set_string(Settings, "rate_control", RC);
 
   // ---- common tool space (AVC / HEVC / AV1) ---------------------------------
@@ -1549,13 +1478,9 @@ static void ApplyRCPreset(obs_data_t *Settings, enum codec_enum Codec,
       // Lookahead is re-enabled below for the tier/platform/RC combos that
       // pass the L1/L2 gates.
       {"lookahead", "OFF"},
-      // G12: only the VBR family consumes LowDelayBRC at all.  For AVC/HEVC
-      // it is dead weight in these presets either way: G13 sanitizes it to
-      // OFF once b_frames=0 && lookahead=OFF (our latency tiers), and on the
-      // high quality tier it would force GopRefDist=1 and kill the B frames.
-      // Exception: the AV1 TCBRC flavor never touches GopRefDist -- it
-      // bounds the per-frame size, a genuine streaming-latency lever for
-      // AV1 VBR (LowDelayBRCRC reduces to VBR for AV1).
+      // Only VBR consumes LowDelayBRC. On AVC/HEVC HQ it forces GRD=1 (kills B frames); latency tiers already
+      // have b_frames=0/lookahead=OFF. Exception: AV1 TCBRC never touches GRD and bounds per-frame size (real
+      // latency lever for AV1 VBR, where LowDelayBRCRC reduces to VBR).
       {"low_delay_brc",
        !HQ && IsAV1 && LowDelayBRCRC ? "ON" : "OFF"},
       {"enctools", "OFF"},
@@ -1573,22 +1498,11 @@ static void ApplyRCPreset(obs_data_t *Settings, enum codec_enum Codec,
   if (MbbrcRC)
     obs_data_set_string(Settings, "mbbrc", "ON");
 
-  // ---- GOP structure: the actual latency lever --------------------------------
-  // High quality maxes out everything that can be maxed: reference frames at
-  // the codec cap (16 AVC/HEVC, 8 AV1 -- the runtime silently truncates the
-  // active-ref tables by TU/LowPower, doc "驱动侧自动纠正") and la_depth at
-  // the slider max.  B frames: the TESTED quality optimum is 4 -- more B
-  // frames raise compression (the encoder reuses motion data instead of
-  // coding new data) but also raise residual, and 4 is the measured balance
-  // point.  GRD=5, however, falls outside the Enctools GOP whitelist
-  // {1,2,4,8,16} (G44), and the whitelist wins that trade-off: High quality
-  // takes 3 (GRD=4), the largest whitelist value below the optimum; users
-  // chasing the 4-frame optimum can raise it manually after applying.
-  // Exception: AVC with LowPower=ON runs VDEnc, and pre-DG2 VDEnc has no B
-  // frames (L4 probe gate), so B frames stay 0 there; DG2+ users can raise
-  // it manually.  VCM (latency tiers only) has its B frames forced away by
-  // the runtime anyway (GRD=1, h264_enc_common_hw.cpp:4211).  Low latency
-  // tiers cut exactly the latency-bearing parts.
+  // ---- GOP structure: main latency lever ----
+  // HQ refs at codec cap (16 AVC/HEVC, 8 AV1; driver truncates active-ref tables by TU/LowPower) and max
+  // la_depth. Measured B-frame optimum is 4 (GRD=5), outside EncTools whitelist {1,2,4,8,16}, so HQ takes 3
+  // (GRD=4); users wanting 4 can raise manually. AVC LowPower pre-DG2 VDEnc lacks B frames (0); VCM forces
+  // GRD=1 (h264_enc_common_hw.cpp:4211). Latency tiers cut the latency-bearing parts.
   const bool HQBframes = HQ && !(IsAVC && LowPower);
   obs_data_set_int(Settings, "b_frames", HQBframes ? 3 : 0);
   obs_data_set_int(
@@ -1601,7 +1515,6 @@ static void ApplyRCPreset(obs_data_t *Settings, enum codec_enum Codec,
         // Raw references add zero frame delay; occupancy is a TU concern.
         {"use_raw_ref", "ON"},
         {"skip_frame", "NO_SKIP"},
-        // In-loop, no frame delay -- stays on in every tier.
         {"deblocking", "ON"},
     });
   }
@@ -1611,35 +1524,15 @@ static void ApplyRCPreset(obs_data_t *Settings, enum codec_enum Codec,
     Set({
         {"trellis", "IPB"},
         {"rdo", "ON"},
-        // A2 / runtime isAdaptiveCQMSupported: CQM survives only with
-        // LowPower=ON AND scenario GAME/REMOTE_GAMING; every other combo is
-        // force-disabled in SetDefaults (h264_enc_common_hw.cpp:5500-5503,
-        // 6181-6187).  No preset pins GS/RG (HQ leaves the scenario
-        // unpinned for the lookahead promotion, LL pins LIVE_STREAMING), so
-        // ON would be a dead value in every row -- 2026-09-29 audit fix,
-        // the old LP=OFF->ON mapping was inverted.  ULL+LowPower=ON users
-        // can raise the (enabled) control manually; enabling it promotes
-        // the scenario to GAME_STREAMING (encoder-internal.cpp:3397).
+        // isAdaptiveCQMSupported: CQM only survives LowPower=ON AND GAME/REMOTE_GAMING scenario
+        // (h264_enc_common_hw.cpp:5500-5503,6181-6187). Presets never pin GS/RG so ON is dead here. Users can
+        // enable manually on ULL+LP (enabling promotes GS, encoder-internal.cpp:3397).
         {"adaptive_cqm", "OFF"},
         {"repartition_check", "ON"},
-        // Latency-neutral motion-estimation / prediction refinements: every
-        // AVC preset pins the same values regardless of tier.
-        //   GMBA=AUTO  -- driver default; the runtime maps nullopt to OFF
-        //                 today (encoder-internal.cpp:3533), but pinning the
-        //                 neutral string keeps the UI honest and follows any
-        //                 future AUTO pass-through.
-        //   DirectBiasAdjustment biases mode decisions toward fewer B
-        //                 Direct/Skip blocks -- a quality lever with a
-        //                 bitrate cost, no latency bearing; OFF keeps
-        //                 B-frame mode decisions un-skewed (and is moot in
-        //                 the latency tiers where B frames are gone anyway).
-        //   MVOverPicBoundaries=ON lets MVs reference samples outside the
-        //                 picture -- in-loop, no frame delay, better edge
-        //                 compression.
-        //   WeightedPred=DEFAULT is the AVC "on" (EXPLICIT is coerced to
-        //                 DEFAULT for AVC, plugin-init.cpp:1232); improves
-        //                 fade/flash prediction, WeightedBiPred is synced to
-        //                 it and FadeDetection turns ON with it.
+        // Latency-neutral ME/prediction tools (same all AVC tiers): GMBA=AUTO (explicit neutral string, not relying
+        // on runtime default mapping), DirectBias=OFF (no skew toward B Direct/Skip), MVOverPicBoundaries=ON
+        // (in-loop edge MVs, no delay), WeightedPred=DEFAULT (AVC on; EXPLICIT coerces to DEFAULT), WeightedBiPred
+        // synced to it and FadeDetection ON.
 #ifndef QSV_UHD600_SUPPORT
         {"global_motion_bias_adjustment", "AUTO"},
         {"direct_bias_adjustment", "OFF"},
@@ -1667,15 +1560,10 @@ static void ApplyRCPreset(obs_data_t *Settings, enum codec_enum Codec,
     });
   }
 
-  // ---- lookahead: only where the L1/L2 gates allow it -------------------------
-  //   RC gate: the AVC LA promotion exists for CBR/VBR/ICQ only (L1) --
-  //   CQP/AVBR/VCM/QVBR have no promotion path, the LAD would be cleared;
-  //   HEVC/AV1 Enctools lookahead runs on CBR/VBR only (L2).
-  //   Platform gate: AVC needs the VME path (LowPower=OFF; DG2+ downgrades
-  //   LA_HRD/LA_ICQ back with a warning, only CBR LAGS survives there);
-  //   HEVC/AV1 need LowPower=ON (internal.cpp drops it otherwise).  The
-  //   HEVC/AV1 case then auto-promotes GAME_STREAMING for LPLA -- the
-  //   HQ-tier scenario stays unpinned so that promotion can fire.
+  // ---- lookahead: only where driver gates allow ----
+  // RC: AVC CBR/VBR/ICQ (LA promotion); HEVC/AV1 CBR/VBR (EncTools LA). Platform: AVC needs VME (LowPower=OFF;
+  // DG2+ demotes LA variants back), HEVC/AV1 need LowPower=ON. HEVC/AV1 LA auto-promotes GAME_STREAMING for
+  // LPLA, so HQ scenario stays unpinned for that promotion.
   const bool LookaheadRC = !strcmp(RC, "CBR") || !strcmp(RC, "VBR") ||
                            (IsAVC && !strcmp(RC, "ICQ"));
   bool LookaheadOn = false;
@@ -1696,39 +1584,31 @@ static void ApplyRCPreset(obs_data_t *Settings, enum codec_enum Codec,
         // writing ON would only ever produce a dimmed control,
         // 2026-09-29 audit fix.
         {"enc_tools_adaptive_ref_p", IsAV1 ? "OFF" : "ON"},
-        // G30: adaptive_ref_b needs B frames; AVC+LowPower has none.  AV1:
-        // never supported, see above.
         {"enc_tools_adaptive_ref_b",
          (HQBframes && !IsAV1) ? "ON" : "OFF"},
         {"enc_tools_adaptive_ltr", "ON"},
         {"enc_tools_adaptive_pyramid_quant_p", "ON"},
-        // G40: AV1 pyramid quant B additionally needs B frames.
         {"enc_tools_adaptive_pyramid_quant_b",
          (IsAV1 && !HQBframes) ? "OFF" : "ON"},
         {"enc_tools_saliency_map_hint", "OFF"},
     });
     if (!strcmp(RC, "CBR") || !strcmp(RC, "VBR")) {
-      // G27-G29: BRC / BRC buffer hints / adaptive MBQP are CBR/VBR-only.
-      // BRCBufferHints additionally rides LookAheadDepth at the runtime
-      // (MaxDelayInFrames > GopRefDist, mfx_enctools_common.cpp:275-276)
-      // and the depth is only submitted with lookahead active
-      // (encoder-internal.cpp:3219) -- dead weight without it,
-      // 2026-09-29 audit fix.
+      // BRCBufferHints rides runtime LookAheadDepth > GRD (MaxDelayInFrames > GopRefDist, mfx_enctools_common.cpp:
+      // 275-276) and depth is only submitted with lookahead active (encoder-internal.cpp:3219). EnctoolsBrclive
+      // also excludes AVC+LA (VBR/ICQ->LA promotion silently drops Enctools BRC and AdaptiveMBQP).
+      const bool EnctoolsBrclive = !(IsAVC && LookaheadOn);
       Set({
-          {"enc_tools_brc", "ON"},
+          {"enc_tools_brc", EnctoolsBrclive ? "ON" : "OFF"},
           {"enc_tools_brc_buffer_hints", LookaheadOn ? "ON" : "OFF"},
-          {"enc_tools_adaptive_mbqp", "ON"},
+          {"enc_tools_adaptive_mbqp", EnctoolsBrclive ? "ON" : "OFF"},
       });
     }
   }
 
 #ifndef QSV_UHD600_SUPPORT
-  // Scenario/content hints steer driver-side tuning without touching the
-  // bitstream tools: neutral for high quality (lets the lookahead GS
-  // promotion above fire), streaming / remote-gaming profiles for the
-  // latency tiers (AV1 TCBRC defaults to REMOTE_GAMING itself,
-  // av1ehw_base_general.cpp:3358).  The legacy UHD600 HEVC path rejects CO3
-  // ScenarioInfo, so that build leaves them alone.
+  // Scenario hints steer driver tuning: OFF (neutral) on HQ so LA GS promotion fires, streaming/gaming on
+  // latency tiers (AV1 TCBRC already defaults to REMOTE_GAMING, av1ehw_base_general.cpp:3358). Excluded on
+  // UHD600: legacy HEVC rejects CO3 ScenarioInfo.
   Set({
       {"scenario_info", HQ ? "OFF"
                         : ULL ? "REMOTE_GAMING"
@@ -1767,8 +1647,6 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
   obs_properties_set_param(
       Props, reinterpret_cast<void *>(static_cast<intptr_t>(Codec)), nullptr);
   obs_property_t *Prop;
-  // resolve platform gates against the adapter the profile has selected
-  // (SetDefaultEncoderParams already synced the UI slot global)
   mfxU16 platformCode = QueryUIPlatformCodeName();
 
   Prop = obs_properties_add_list(Props, "encoder_preset", TEXT_ENCODER_PRESET,
@@ -1839,9 +1717,10 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
 #endif
     while (rcInfo->name) {
       if (platformCode == 0 || platformCode >= rcInfo->min_platform) {
-      // AV1 only supports CBR/VBR/CQP/ICQ (AVBR silently falls back to VBR,
-      // QVBR/VCM not in driver's CheckRateControl at all)
-      // HEVC encoder does not support AVBR; VP9 only supports CBR/VBR/CQP/ICQ
+      // AV1 supports CBR/VBR/CQP/ICQ (AVBR silently falls back to VBR; QVBR/VCM rejected by CheckRateControl).
+      // Watch: vpl-gpu-rt 26.3.5 adds caps-gated AV1 QVBR (msdk.QVBRSupport, av1ehw_base_general.cpp:3771) --
+      // re-probe with QSVEncC GPUFeatures on 26.3.5 before dropping QVBR (docs/option-dependency-matrix.md).
+      // HEVC has no AVBR; VP9 only CBR/VBR/CQP/ICQ.
       auto sv = [](const char *s) { return std::string_view(s); };
       bool skipForAV1 = Codec == QSV_CODEC_AV1 &&
                         (sv(rcInfo->name) == "AVBR" ||
@@ -1929,7 +1808,6 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
   Prop = obs_properties_add_int(RCGroup, "convergence", TEXT_CONVERGENCE,
                                0, 65535, 1);
   obs_property_set_long_description(Prop, TEXT_CONVERGENCE_DESC);
-  // Accuracy (0.0~100.0%, UI float, *10 → tenth-of-percent for driver)
   Prop = obs_properties_add_float_slider(RCGroup, "accuracy", TEXT_ACCURACY,
                                         0.0, 100.0, 0.1);
   obs_property_set_long_description(Prop, TEXT_ACCURACY_DESC);
@@ -1995,9 +1873,6 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
   Prop = obs_properties_add_list(RCGroup, "brc_panic_mode", TEXT_BRC_PANIC_MODE,
                                  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 #if defined(_WIN32)
-  // Windows has no BRC panic disable: the driver marks BRCPanicMode=OFF
-  // unsupported for non-VA paths (CheckCodingOptions -> MFX_ERR_UNSUPPORTED),
-  // so only AUTO/ON are offered here.
   static const char *const qsv_brc_panic_mode_win[] = {"AUTO", "ON", 0};
   AddStrings(Prop, qsv_brc_panic_mode_win);
 #else
@@ -2027,14 +1902,10 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
 
   obs_properties_t *IFGroup = obs_properties_create();
 
-  // Adaptive I-Frames sits directly above the keyframe interval input so
-  // users see the I-frame related controls together.
   Prop = obs_properties_add_list(IFGroup, "adaptive_i", TEXT_ADAPTIVE_I,
                                  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
   AddStrings(Prop, qsv_params_condition_tristate);
   obs_property_set_long_description(Prop, TEXT_ADAPTIVE_I_DESC);
-  // UHD600 GPU family: adaptive I/B only exists on H.264 (FF CBR/VBR);
-  // HEVC rejects them (QSVEncC on UHD620: all x).
   obs_property_set_visible(Prop, Codec != QSV_CODEC_VP9 &&
 #ifdef QSV_UHD600_SUPPORT
                                  Codec != QSV_CODEC_HEVC
@@ -2048,9 +1919,13 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
   obs_property_int_set_suffix(Prop, " s");
   obs_property_set_long_description(Prop, TEXT_KEYFRAME_INTERVAL_SEC_DESC);
 
-  // Codec-specific NumRefFrame max (per driver caps):
-  //   VP9: 3, AV1: 8, AVC/HEVC: 16
   int ref_max = (Codec == QSV_CODEC_VP9) ? 3 : (Codec == QSV_CODEC_AV1) ? 8 : 16;
+
+  Prop = obs_properties_add_bool(IFGroup, "ref_active_precise",
+                                 TEXT_PRECISE_REF_ACTIVE);
+  obs_property_set_long_description(Prop, TEXT_PRECISE_REF_ACTIVE_DESC);
+  obs_property_set_modified_callback(Prop, ParamsVisibilityModifier);
+
   Prop = obs_properties_add_int(IFGroup, "num_ref_frame", TEXT_NUM_REF_FRAME,
                                 0, ref_max, 1);
   obs_property_set_long_description(Prop,
@@ -2058,9 +1933,22 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
   // condition option for the intra_ref_encoding gray
   obs_property_set_modified_callback(Prop, ParamsVisibilityModifier);
 
-  // AdaptiveB sits directly above the B-frame input: when ON the encoder
-  // forces GAME_STREAMING (see SetEncoderParams), which keeps CO2.AdaptiveB
-  // active for any B-frame count.
+  // 0 = driver default; edits also update num_ref_frame via ParamsVisibilityModifier.
+  Prop = obs_properties_add_int(IFGroup, "ref_active_pl0", TEXT_REF_ACTIVE_PL0,
+                                0, ref_max, 1);
+  obs_property_set_long_description(Prop, TEXT_REF_ACTIVE_DESC);
+  obs_property_set_modified_callback(Prop, ParamsVisibilityModifier);
+
+  Prop = obs_properties_add_int(IFGroup, "ref_active_bl0", TEXT_REF_ACTIVE_BL0,
+                                0, ref_max, 1);
+  obs_property_set_long_description(Prop, TEXT_REF_ACTIVE_DESC);
+  obs_property_set_modified_callback(Prop, ParamsVisibilityModifier);
+
+  Prop = obs_properties_add_int(IFGroup, "ref_active_bl1", TEXT_REF_ACTIVE_BL1,
+                                0, ref_max, 1);
+  obs_property_set_long_description(Prop, TEXT_REF_ACTIVE_DESC);
+  obs_property_set_modified_callback(Prop, ParamsVisibilityModifier);
+
   Prop = obs_properties_add_list(IFGroup, "adaptive_b", TEXT_ADAPTIVE_B,
                                  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
   AddStrings(Prop, qsv_params_condition_tristate);
@@ -2093,8 +1981,9 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
   AddStrings(Prop, qsv_params_condition_lookahead_ds);
   obs_property_set_long_description(Prop, TEXT_LA_DS_DESC);
 
+  // Driver silently raises 0 < LookAheadDepth < 8 to 8 on AVC CBR/VBR (and GS).
   Prop = obs_properties_add_int_slider(IFGroup, "la_depth", TEXT_LA_DEPTH,
-                                       1, 100, 1);
+                                       8, 100, 1);
   obs_property_set_long_description(Prop,
                                     obs_module_text("LookaheadDepth.Tooltip"));
   // condition option for enc_tools_brc_buffer_hints / enc_tools_adaptive_mbqp
@@ -2208,7 +2097,7 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
                                  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
   AddStrings(Prop, qsv_params_condition_tristate);
   obs_property_set_long_description(Prop, TEXT_ADAPTIVE_CQM_DESC);
-  obs_property_set_visible(Prop, Codec == QSV_CODEC_AVC); // H264 only; LowPower gate in ParamsVisibilityModifier
+  obs_property_set_visible(Prop, Codec == QSV_CODEC_AVC);
 #endif
 
   Prop = obs_properties_add_list(ETGroup, "trellis", TEXT_TRELLIS,
@@ -2256,7 +2145,7 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
   AddStrings(Prop, qsv_params_condition_tristate);
   obs_property_set_modified_callback(Prop, ParamsVisibilityModifier);
   obs_property_set_long_description(Prop, TEXT_GLOBAL_MOTION_BIAS_DESC);
-  obs_property_set_visible(Prop, Codec == QSV_CODEC_AVC); // HME only for AVC
+  obs_property_set_visible(Prop, Codec == QSV_CODEC_AVC);
 
   Prop = obs_properties_add_list(RMGroup, "mv_cost_scaling_factor",
                                  TEXT_MV_COST_SCALING_FACTOR,
@@ -2264,14 +2153,13 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
   AddStrings(Prop, qsv_params_condition_mv_cost_scaling);
   obs_property_set_long_description(Prop,
                                     obs_module_text("MVCostScalingFactor.Tooltip"));
-  obs_property_set_visible(Prop, Codec == QSV_CODEC_AVC); // HME only for AVC
+  obs_property_set_visible(Prop, Codec == QSV_CODEC_AVC);
 
   Prop = obs_properties_add_list(RMGroup, "direct_bias_adjustment",
                                  TEXT_DIRECT_BIAS_ADJUSTMENT,
                                  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
   AddStrings(Prop, qsv_params_condition_tristate);
   obs_property_set_long_description(Prop, TEXT_DIRECT_BIAS_DESC);
-  // H.264 only: no HEVC encoder in vpl-gpu-rt implements DirectBiasAdjustment.
   obs_property_set_visible(Prop, Codec == QSV_CODEC_AVC);
 #endif
 
@@ -2572,8 +2460,6 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
 
   obs_properties_t *IRGroup = obs_properties_create();
 
-  // IntraRefresh is a rolling HW capability (RollingIntraRefresh).  Skip the
-  // whole group when the driver would zero it out / fail Init over it.
   const bool bIntraRefreshUI =
       Codec != QSV_CODEC_AV1 && Codec != QSV_CODEC_VP9 &&
       PlatformSupportsIntraRefreshEncodeUI(Codec);
@@ -2633,10 +2519,7 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
   obs_property_set_visible(Prop, Codec != QSV_CODEC_VP9);
   obs_property_set_modified_callback(Prop, ParamsVisibilityModifier);
 
-  // "Select GPU": a dropdown of every encoding-capable Intel adapter with its
-  // display name.  Values are the Intel implementation indices the runtime
-  // passes to MFXCreateSession; picking one also re-points all capability
-  // checks (gray/hide rules) at that adapter via ParamsVisibilityModifier.
+  // Values stored in "Select GPU" are MFXCreateSession Intel impl indices (see GetIntelGpuList order).
   Prop = obs_properties_add_list(MXGroup, "gpu_number", TEXT_GPU_NUMBER,
                                  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
   obs_property_list_add_string(Prop, TEXT_GPU_AUTO, "AUTO");
@@ -2654,14 +2537,11 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
   obs_property_set_long_description(Prop, TEXT_GPU_NUMBER_DESC);
   obs_property_set_modified_callback(Prop, ParamsVisibilityModifier);
 
-  // Chroma QP offset (H.264 only): shifts chroma quantization relative to
-  // luma (applied via SPS/PPS injection at encoder init).
   Prop = obs_properties_add_int_slider(MXGroup, "chroma_qp_offset",
                                        TEXT_CHROMA_QP_OFFSET, -12, 12, 1);
   obs_property_set_long_description(Prop, TEXT_CHROMA_QP_OFFSET_DESC);
   obs_property_set_visible(Prop, Codec == QSV_CODEC_AVC);
 
-  // Custom quant matrix (H.264 only): rewrites SPS/PPS scaling lists at init.
   Prop = obs_properties_add_list(MXGroup, "quant_matrix",
                                  TEXT_QUANT_MATRIX,
                                  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -2683,8 +2563,7 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
                                "tex_strong");
   obs_property_list_add_string(Prop, TEXT_QUANT_MATRIX_CUSTOM, "custom");
 
-  // Custom granularity selector + per-list input boxes. Only shown when
-  // quant_matrix == "custom" (Hide rows in the dependency table manage this).
+  // Custom QM box visibility is managed by Hide rows in the dependency rule table.
   Prop = obs_properties_add_list(MXGroup, "qm_granularity",
                                  TEXT_QM_GRANULARITY,
                                  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
@@ -2765,13 +2644,12 @@ static obs_properties_t *GetParamProps(enum codec_enum Codec) {
   return Props;
 }
 
-// UI-to-encoder_params parsing is shared with the offline re-encoder via
-// helpers/encoder_params_parser.hpp.  This function only adds OBS video-output
-// derived fields (resolution, fps, color info, format) on top of it.
+// Wraps shared ParseEncoderParamsFromObsData (encoder_params_parser.hpp) and only adds OBS video-output
+// derived fields (resolution, fps, color info, FourCC).
 static void GetEncoderParams(plugin_context *Context, obs_data_t *Settings) {
   video_t *Video = obs_encoder_video(Context->EncoderData);
   if (!Video)
-    return; // no video output attached yet — keep encoder params at defaults
+    return;
   const video_output_info *VOI = video_output_get_info(Video);
   const char *Codec = "";
 
@@ -2870,13 +2748,9 @@ static void GetEncoderParams(plugin_context *Context, obs_data_t *Settings) {
         static_cast<mfxU16>(HRDNominalPeakLevel);
   }
 
-  // Surface format must match the frames the encoder actually receives.
-  // Frame encoders: GetVideoInfo() requests a profile-based format from
-  // libobs (e.g. HEVC main10 -> P010, libobs converts), so derive the FourCC
-  // from that same resolved format, not VOI->format — an 8-bit video output
-  // plus main10 profile used to feed P010 data into NV12 (green/garbled).
-  // Texture encoders get the core video mix textures directly (the
-  // profile-based request is not applied there), so follow VOI->format.
+  // Frame encoders get libobs-converted EncInputFmt (profile-driven, e.g. main10 -> P010); texture encoders
+  // read core mix textures directly (VOI->format). Using VOI->format for frame encoders fed P010 into NV12
+  // (green/garbled).
   const video_format EncInputFmt =
       Context->IsTextureEncoder
           ? VOI->format
@@ -2971,13 +2845,10 @@ static void GetEncoderParams(plugin_context *Context, obs_data_t *Settings) {
 #endif
       ) &&
       std::string_view(VideoProcessingStatusData) == "ON") {
-    // VPP operates on the encoder input surfaces — use the resolved input
-    // format, not the video output format, for the capability check.
     if (EncInputFmt == VIDEO_FORMAT_NV12) {
       Context->EncoderParams.ProcessingEnable = true;
     } else if (EncInputFmt == VIDEO_FORMAT_P010 ||
                EncInputFmt == VIDEO_FORMAT_AYUV) {
-      // P010 and AYUV (8-bit 4:4:4) are supported on all platforms
       Context->EncoderParams.ProcessingEnable = true;
     } else if (EncInputFmt == VIDEO_FORMAT_P416) {
       // 12/16-bit 4:4:4 (Y416) requires TGL_LP (Gen12)+
@@ -3021,7 +2892,6 @@ static void GetEncoderParams(plugin_context *Context, obs_data_t *Settings) {
            Context->EncoderParams.QPP,
            Context->EncoderParams.QPB);
     } else {
-      // Print the applied (scaled) QP value
       info("\tCQP: %d", Context->EncoderParams.QPI);
     }
   }
@@ -3171,8 +3041,6 @@ static void *InitTextureEncoder(enum codec_enum Codec, obs_data_t *Settings,
   struct obs_video_info OVI {};
   obs_get_video_info(&OVI);
 
-  // AdaptersInfo is a fixed-size table (MAX_ADAPTERS); a DXGI adapter index
-  // beyond that would be an out-of-bounds read.
   if (OVI.adapter >= MAX_ADAPTERS) {
     info(">>> adapter index %u out of probe table, fall back to non-texture "
          "encoder",
@@ -3346,7 +3214,6 @@ obs_encoder_info HEVCTextureEncoderInfo = {.id = "obs_qsv_vpl_hevc_tex",
                                                    OBS_ENCODER_CAP_ROI,
                                            .encode_texture2 = EncodeTexture};
 
-// VP9 has no ROI support; omit OBS_ENCODER_CAP_ROI from its caps.
 obs_encoder_info VP9FrameEncoderInfo = {.id = "obs_qsv_vpl_vp9",
                                         .type = OBS_ENCODER_VIDEO,
                                         .codec = "vp9",

@@ -270,7 +270,6 @@ static void vaapi_open(const char *device_path, struct vaapi_device *device) {
     return;
   }
 
-  // VA-API is noisy by default.
   vaSetInfoCallback(display, nullptr, nullptr);
   vaSetErrorCallback(display, nullptr, nullptr);
 

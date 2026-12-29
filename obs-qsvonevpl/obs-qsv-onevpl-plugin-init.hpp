@@ -6,7 +6,6 @@
 
 mfxU16 QueryPlatformCodeName();
 
-// Startup background hardware capability probe (non-blocking) and its teardown
 void StartCapabilityProbeThread();
 void JoinCapabilityProbeThread();
 
@@ -33,8 +32,6 @@ struct plugin_context {
 
   uint32_t roi_increment;
 
-  // one-shot diagnostics: first delivered packet pins down start-of-stream
-  // issues (keyframe flag, dts/pts base, header extraction)
   bool FirstPacketLogged = false;
   uint64_t DeliveredPacketCount = 0;
 
@@ -51,11 +48,8 @@ struct plugin_context {
 #define TEXT_ENCODER_PRESET obs_module_text("EncoderPreset")
 #define TEXT_ENCODER_PRESET_DESC obs_module_text("EncoderPreset.Tooltip")
 #define TEXT_PRESET_CUSTOM obs_module_text("PresetCustom")
-// Preset entry labels are resolved from kRCPresets (plugin-init.cpp) via
-// obs_module_text(LocaleKey) at dropdown-build time; locale keys follow the
-// pattern Preset<CBR|VBR|CQP|AVBR|ICQ|VCM|QVBR><HQ|LL|ULL><Off|On> and exist
-// for every row of the preset matrix (32 rows; per-codec availability is
-// filtered by RCPresetSupportedForCodec).
+// Preset locale keys follow Preset<CBR|VBR|CQP|AVBR|ICQ|VCM|QVBR><HQ|LL|ULL><Off|On> and exist for all
+// kRCPresets rows (filtered per codec by RCPresetSupportedForCodec).
 #define TEXT_TARGET_BITRATE obs_module_text("Bitrate")
 #define TEXT_BUFFER_SIZE obs_module_text("BufferSize")
 #define TEXT_MAX_BITRATE obs_module_text("MaxBitrate")
@@ -73,6 +67,12 @@ struct plugin_context {
 #define TEXT_B_FRAMES obs_module_text("BFrames")
 #define TEXT_MBBRC obs_module_text("MBBRC")
 #define TEXT_NUM_REF_FRAME obs_module_text("NumRefFrame")
+#define TEXT_PRECISE_REF_ACTIVE obs_module_text("PreciseRefActive")
+#define TEXT_PRECISE_REF_ACTIVE_DESC obs_module_text("PreciseRefActive.Tooltip")
+#define TEXT_REF_ACTIVE_PL0 obs_module_text("RefActivePL0")
+#define TEXT_REF_ACTIVE_BL0 obs_module_text("RefActiveBL0")
+#define TEXT_REF_ACTIVE_BL1 obs_module_text("RefActiveBL1")
+#define TEXT_REF_ACTIVE_DESC obs_module_text("RefActiveValue.Tooltip")
 #define TEXT_GLOBAL_MOTION_BIAS_ADJUSTMENT obs_module_text("GlobalMotionBiasAdjustment")
 #define TEXT_DIRECT_BIAS_ADJUSTMENT obs_module_text("DirectBiasAdjusment")
 #define TEXT_ADAPTIVE_I obs_module_text("AdaptiveI")
@@ -220,7 +220,6 @@ struct plugin_context {
 #define TEXT_VPP_MCTF_DESC obs_module_text("VPPMCTFDesc")
 #define TEXT_VPP_MCTF_STRENGTH_DESC obs_module_text("VPPMCTFStrengthDesc")
 
-// ProcAmp
 #define TEXT_VPP_PROCAMP obs_module_text("VPPProcAmp")
 #define TEXT_VPP_PROCAMP_DESC obs_module_text("VPPProcAmpDesc")
 #define TEXT_VPP_PROCAMP_BRIGHTNESS obs_module_text("VPPProcAmpBrightness")
@@ -232,15 +231,12 @@ struct plugin_context {
 #define TEXT_VPP_PROCAMP_SATURATION obs_module_text("VPPProcAmpSaturation")
 #define TEXT_VPP_PROCAMP_SATURATION_DESC obs_module_text("VPPProcAmpSaturationDesc")
 
-// Rotation
 #define TEXT_VPP_ROTATION obs_module_text("VPPRotation")
 #define TEXT_VPP_ROTATION_DESC obs_module_text("VPPRotationDesc")
 
-// Mirroring
 #define TEXT_VPP_MIRRORING obs_module_text("VPPMirroring")
 #define TEXT_VPP_MIRRORING_DESC obs_module_text("VPPMirroringDesc")
 
-// Frame Rate Conversion
 #define TEXT_VPP_FRC obs_module_text("VPPFRC")
 #define TEXT_VPP_FRC_DESC obs_module_text("VPPFRCDesc")
 #define TEXT_VPP_FRC_OUT_FPS obs_module_text("VPPFRCOutFPS")
@@ -273,7 +269,6 @@ struct plugin_context {
 #define TEXT_MAX_QP obs_module_text("MaxQP")
 #define TEXT_MAX_QP_DESC obs_module_text("MaxQPDesc")
 
-// Property group names
 #define TEXT_GROUP_RATE_CONTROL obs_module_text("Group.RateControl")
 #define TEXT_GROUP_INTER_FRAME obs_module_text("Group.InterFrame")
 #define TEXT_GROUP_ENC_TOOLS obs_module_text("Group.EncTools")
@@ -284,7 +279,6 @@ struct plugin_context {
 #define TEXT_GROUP_MISC obs_module_text("Group.Misc")
 #define TEXT_GROUP_DEBUG obs_module_text("Group.Debug")
 
-// Debug group toggles
 #define TEXT_QP_STATS obs_module_text("QPStatistics")
 #define TEXT_QP_STATS_DESC obs_module_text("QPStatistics.Tooltip")
 #define TEXT_VIDEO_HEADER_DUMP obs_module_text("VideoHeaderHexDump")
@@ -341,8 +335,6 @@ struct plugin_context {
 #define TEXT_DETAIL_FACTOR_DESC obs_module_text("Detail_FactorDesc")
 #define TEXT_IMAGE_STAB_MODE_DESC obs_module_text("ImageStab_ModeDesc")
 #define TEXT_PERC_ENC_PREFILTER_DESC obs_module_text("PercEncPrefilterDesc")
-
-
 
 extern const char *const qsv_profile_names_av1[];
 extern const char *const qsv_profile_names_h264[];

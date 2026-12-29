@@ -30,7 +30,8 @@ public:
 
   mfxStatus CreateDevice(int dxgiAdapterIndex);
   mfxStatus CopyTexture(mfxSurfaceD3D11Tex2D &OuterTexture, void *TextureHandle,
-                        mfxU64 LockKey, mfxU64 *NextKey);
+                        mfxU64 LockKey, mfxU64 *NextKey,
+                        ID3D11Texture2D *DstTexture = nullptr);
 
   mfxStatus AllocateTexturePool(MFXVideoParam &EncodeParams, mfxU16 NumSurfaces = 0);
 
@@ -47,7 +48,7 @@ public:
   static inline mfxHDL HWDeviceHandle = nullptr;
 
 private:
- 
+
   struct handled_texture {
     ID3D11Texture2D *Texture;
     IDXGIKeyedMutex *KeyedMutex;

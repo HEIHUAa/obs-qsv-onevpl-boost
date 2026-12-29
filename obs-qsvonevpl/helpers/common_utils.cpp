@@ -56,11 +56,9 @@ int GPUNumFromSettings(struct obs_data *Settings) {
 std::unordered_map<obs_encoder_t *, plugin_context *> EncoderDataMap;
 std::mutex EncoderDataMapMutex;
 
-// Pending ROI config for encoder types not yet instantiated
 std::unordered_map<std::string, pending_roi_config> PendingROIConfig;
 std::mutex PendingROIMutex;
 
-// Single global ROI config (used by the ROI Editor dialog)
 pending_roi_config GlobalROIConfig;
 std::mutex GlobalROIConfigMutex;
 
@@ -99,7 +97,7 @@ std::vector<encoder_params::roi_region> NormalizeROIToPixel(
       pr.Right  = RoundAlign(pr.Right);
       pr.Bottom = RoundAlign(pr.Bottom);
 
-      // Clamp to frame boundaries (Right/Bottom are exclusive)
+      // Right/Bottom are exclusive frame bounds
       if (pr.Left >= OutWidth)
         pr.Left = (mfxU16)(OutWidth / Alignment * Alignment);
       if (pr.Top >= OutHeight)
@@ -121,7 +119,7 @@ std::vector<encoder_params::roi_region> ExpandGradientRegions(
     const std::vector<encoder_params::roi_region> &Input,
     mfxU16 OutWidth, mfxU16 OutHeight) {
   std::vector<encoder_params::roi_region> result;
-  result.reserve(Input.size() * 49); // upper-bound estimate: 7×7 grid at default 3 steps
+  result.reserve(Input.size() * 49);  // 7x7 grid upper bound at default 3 steps
 
   std::vector<int> xBounds, yBounds, xUnique, yUnique;
 
@@ -202,7 +200,6 @@ std::vector<encoder_params::roi_region> ExpandGradientRegions(
           double total = (double)std::abs(gradExtent - coreEdge);
           return std::min(dist / total, 1.0);
         };
-        // band test works for both outward and inward gradients
         auto inBand = [](int pos, int a, int b) -> bool {
           if (a == b) return false;
           int lo = std::min(a, b);
@@ -261,7 +258,7 @@ void RegisterEncoderData(obs_encoder_t *Encoder, plugin_context *Context) {
          enc_id);
   }
 
-  // Load this encoder's per-profile settings (also updates GlobalROIConfig)
+  // side effect: also updates GlobalROIConfig
   LoadROIFromEncoderSettings(Context);
 
   // Apply GlobalROIConfig if populated: obs_data_t may not persist the custom
@@ -281,8 +278,7 @@ void RegisterEncoderData(obs_encoder_t *Encoder, plugin_context *Context) {
     }
   }
 
-  // File fallback, only if GlobalROIConfig is still empty;
-  // LoadROIConfigFromFile takes GlobalROIConfigMutex internally.
+  // file fallback; LoadROIConfigFromFile locks GlobalROIConfigMutex internally
   {
     bool stillEmpty = false;
     {
@@ -487,8 +483,6 @@ plugin_context *LookupEncoderData(obs_encoder_t *Encoder) {
   auto it = EncoderDataMap.find(Encoder);
   return (it != EncoderDataMap.end()) ? it->second : nullptr;
 }
-
-// Per-profile ROI config stored in <profile>/obs-qsv-onevpl-roi.ini
 
 static const char *kROIConfigFile = "obs-qsv-onevpl-roi.ini";
 

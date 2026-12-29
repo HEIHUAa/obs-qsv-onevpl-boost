@@ -19,10 +19,8 @@ bool OpenEncoder(std::unique_ptr<QSVEncoder> &EncoderPTR,
     if (EncoderParams->GPUNum == 0) {
       obs_video_info OVI;
       obs_get_video_info(&OVI);
-      EncoderParams->dxgiAdapterIndex = OVI.adapter; // save raw DXGI index before adjustment
+      EncoderParams->dxgiAdapterIndex = OVI.adapter;
       mfxU32 AdapterID = OVI.adapter;
-      // AdaptersInfo is a fixed-size table (MAX_ADAPTERS) — an out-of-range
-      // DXGI index would be an out-of-bounds read.
       if (AdapterID >= MAX_ADAPTERS)
         AdapterID = 0;
       mfxU32 AdapterIDAdjustment = 0;
@@ -119,7 +117,6 @@ void DestroyPluginContext(void *Data) {
   plugin_context *Context = static_cast<plugin_context *>(Data);
 
   if (Context) {
-    // Unregister from the global encoder data map
     UnregisterEncoderData(Context->EncoderData);
 
     // EncodeTexture/EncodeFrame hold EncoderMutex for the whole encode call,
@@ -295,9 +292,6 @@ bool GetSEIData(void *Data, uint8_t **SEI, size_t *Size) {
   return true;
 }
 
-// Format the encoder actually consumes; MUST be shared by GetVideoInfo()
-// (what libobs converts to) and GetEncoderParams() (surface FourCC/bit depth)
-// or they desync (8-bit output + HEVC main10 -> green/garbled output).
 enum video_format ResolveEncoderInputFormat(enum codec_enum Codec,
                                             std::string_view Profile,
                                             video_format Current) {
@@ -378,8 +372,6 @@ enum video_format ResolveEncoderInputFormat(enum codec_enum Codec,
     bool vp9_10bit = (vp9p == '2' || vp9p == '3');
     bool vp9_444 = (vp9p == '1' || vp9p == '3');
     if (vp9_444) {
-      // AYUV has no OBS scaler mapping, so keep planar I444 and convert to
-      // packed AYUV internally.  For anything else fall back to 4:2:0.
       switch (Current) {
       case VIDEO_FORMAT_AYUV:
         return VIDEO_FORMAT_AYUV;
@@ -424,7 +416,6 @@ mfxU64 ConvertTSOBSMFX(int64_t TS, mfxU32 FpsNum) {
 }
 
 int64_t ConvertTSMFXOBS(mfxI64 TS, mfxU32 FpsNum, mfxU32 FpsDen, int64_t Div) {
-  // Integer rounding: symmetric for +/- TS
   int64_t numerator = TS * static_cast<int64_t>(FpsNum);
   int64_t rounding = (numerator >= 0) ? (Div / 2) : -(Div / 2);
   return (numerator + rounding) / Div * static_cast<int64_t>(FpsDen);
@@ -561,9 +552,9 @@ void ParseEncodedPacket(plugin_context *Context, encoder_packet *Packet,
       // 1=BT.709->2, 6=BT.601->1, 9=BT.2020->5, others->0 (UNKNOWN)
       uint8_t vp9ColorSpace = 0;
       switch (Context->EncoderParams.MatrixCoefficients) {
-        case 1:  vp9ColorSpace = 2; break;  // BT.709
-        case 6:  vp9ColorSpace = 1; break;  // BT.601
-        case 9:  vp9ColorSpace = 5; break;  // BT.2020
+        case 1:  vp9ColorSpace = 2; break;
+        case 6:  vp9ColorSpace = 1; break;
+        case 9:  vp9ColorSpace = 5; break;
         default: break;
       }
       if (vp9ColorSpace != 0) {

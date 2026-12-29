@@ -22,20 +22,17 @@ constexpr mfxU32 BRC_MAX_KBPS_LIMIT = 65535;
 // denoise filter, which has no automatic mode.
 static constexpr mfxU16 kLegacyDenoiseAutoFactor = 50;
 
-// H.264 quant matrix (scaling list) injection: QSV has no public "custom
-// quant matrix" knob, but the driver consumes user-supplied SPS/PPS attached
-// via MFX_EXTBUFF_CODING_OPTION_SPSPPS at Init time (ReadSpsPpsHeaders in
-// mfx_h264_enc_common_hw.cpp parses the injected headers into the internal
-// param set, including the scaling lists). preset values verified against
-// FFmpeg libavcodec/h264_ps.c defaults and the JM reference configuration.
+// H.264 scaling-list injection via MFX_EXTBUFF_CODING_OPTION_SPSPPS (QSV has no public knob):
+// ReadSpsPpsHeaders (mfx_h264_enc_common_hw.cpp) parses injected SPS/PPS into the internal param
+// set. Preset values verified against FFmpeg h264_ps.c defaults and JM reference.
 enum QMatrixPreset {
-  QM_DEFAULT = 0,      // leave SPS/PPS untouched (native default matrices)
+  QM_DEFAULT = 0,
   QM_DRV_FLAT = 1,     // driver CQM matrix 0 -- recommended avg QP < 32
   QM_DRV_WEAK = 2,     // driver CQM matrix 1 -- recommended avg QP 32..38
   QM_DRV_MEDIUM = 3,   // driver CQM matrix 2 -- recommended avg QP 38..44
   QM_DRV_STRONG = 4,   // driver CQM matrix 3 -- recommended avg QP 44..50
   QM_DRV_EXTREME = 5,  // driver CQM matrix 4 -- recommended avg QP >= 50
-  QM_CUSTOM = 6,       // fully user-supplied lists (H264ScalingLists in params)
+  QM_CUSTOM = 6,
   QM_TEX_DETAIL = 7,   // user-validated texture preset (low-freq fine, hi-freq coarse)
   QM_TEX_STRONG = 8,   // enhanced version of TEX_DETAIL: hi-freq pushed much harder
 };
@@ -49,16 +46,10 @@ static const uint8_t kDefaultI8[64] = {
     13, 16, 18, 23, 25, 27, 29, 31, 16, 18, 23, 25, 27, 29, 31, 33,
     18, 23, 25, 27, 29, 31, 33, 36, 23, 25, 27, 29, 31, 33, 36, 38,
     25, 27, 29, 31, 33, 36, 38, 40, 27, 29, 31, 33, 36, 38, 40, 42};
-// kDefault* only serve the H.264 7.3.2.1.1.1 fallback rule A (fill the
-// leading luma list when the user supplies chroma/8x8 only); they are not
-// selectable presets.
-
-// Driver "custom quant matrix" presets, copied verbatim from
-// FillCustomScalingLists() in vpl-gpu-rt
-// (mfx_lib/encode_hw/h264/src/mfx_h264_encode_hw_utils_new.cpp). the driver
-// picks one of these per-frame by average QP (SetupAdaptiveCQM); stored in
-// PLANE (row-major) order like the driver and converted to zigzag before
-// being written into the injected SPS/PPS.
+// kDefault* only fill the leading luma list required by H.264 7.3.2.1.1.1 rule A; not presets.
+// kDrv* copied verbatim from FillCustomScalingLists() in vpl-gpu-rt (mfx_h264_encode_hw_utils_new.cpp);
+// driver picks per-frame by avg QP (SetupAdaptiveCQM). Stored in PLANAR order; converted to zigzag
+// before SPS/PPS write.
 static const uint8_t kDrvIntra4[5][16] = {
     {16, 34, 53, 74, 34, 53, 74, 85, 53, 74, 85, 98, 74, 85, 98, 112},
     {21, 21, 21, 24, 21, 21, 24, 26, 21, 24, 26, 29, 24, 26, 29, 32},
@@ -199,8 +190,7 @@ static const uint8_t kTexS_P8Y[64]  = {
 static const uint8_t kTexS_Ci4[16] = {14, 20, 27, 34, 44, 54, 65, 77, 89, 104, 119, 133, 150, 167, 186, 205};
 static const uint8_t kTexS_Cp4[16] = {16, 22, 29, 39, 48, 59, 72, 84, 98, 113, 130, 146, 164, 183, 203, 223};
 
-// Texture presets are stored already in zigzag order, so just copy them into
-// an H264ScalingLists directly (no PlaneToZigZag needed).
+// Texture presets are pre-stored in zigzag order (no PlaneToZigZag needed)
 static std::optional<H264ScalingLists> MakeTexturePresetLists(int preset) {
   const bool strong = (preset == QM_TEX_STRONG);
   H264ScalingLists l;
@@ -289,7 +279,6 @@ static H264ScalingSetPointers GetH264ScalingSetPointers(
   return s;
 }
 
-// Minimal MSB-first bit reader/writer for SPS/PPS header rewriting.
 class H264BitReader {
 public:
   const uint8_t *d;
@@ -371,7 +360,6 @@ static size_t H264StripEP(const uint8_t *src, size_t src_size,
   return out.size();
 }
 
-// Write one scaling list, diff-encoded per H.264 7.3.2.1.1.1.
 static void H264WriteScalingList(H264BitWriter &w, const uint8_t *vals,
                                  int count) {
   int32_t last = 8;
@@ -405,7 +393,6 @@ static size_t H264SerializeNal(const H264BitWriter &w, uint8_t nal_hdr,
   return out;
 }
 
-// Full SPS fields we must preserve when rewriting.
 struct H264SpsFields {
   uint8_t profile_idc = 0, level_idc = 0, constraint = 0;
   uint32_t sps_id = 0;
@@ -726,7 +713,6 @@ static mfxU16 H264RebuildSps(const H264SpsFields &s,
   return out > 0 ? (mfxU16)out : 0;
 }
 
-// PPS fields we must preserve when rewriting.
 struct H264PpsFields {
   uint32_t pps_id = 0, sps_id = 0;
   bool entropy = false, bottom_field = false;
@@ -1013,8 +999,6 @@ void QSVEncoder::InitSystemMemorySurfacePool() {
     }
   }
 
-  // Ensure enough surfaces for all async tasks; Data.Locked gives accurate
-  // per-surface tracking so no extra margin is needed.
   if (QSVSystemMemPoolSize < QSVEncodeParams.AsyncDepth) {
     warn("SystemMemPoolSize (%d) < AsyncDepth (%d), clamping",
          QSVSystemMemPoolSize, QSVEncodeParams.AsyncDepth);
@@ -1313,8 +1297,6 @@ mfxStatus QSVEncoder::InitEncoderInternal(encoder_params *InputParams,
       ParseCustomCodingOptions(InputParams->CustomCodingOptions);
     }
 
-    // Save before-copies of all ext buffers to diff against post-Query/Init
-    // driver corrections.
     mfxExtCodingOption COCopy = {};
     mfxExtCodingOption2 CO2Copy = {};
     mfxExtCodingOption3 CO3Copy = {};
@@ -1383,7 +1365,6 @@ mfxStatus QSVEncoder::InitEncoderInternal(encoder_params *InputParams,
         mfxStatus QISSts =
             QSVEncode->QueryIOSurf(&QSVEncodeParams, IOSurfRequest);
         if (QISSts == MFX_ERR_NONE) {
-          // official obs-qsv11 adds AsyncDepth margin on top of the suggestion
           QSVSystemMemPoolSize = static_cast<mfxU16>(
               IOSurfRequest[0].NumFrameSuggested +
               QSVEncodeParams.AsyncDepth);
@@ -1635,8 +1616,6 @@ mfxStatus QSVEncoder::InitEncoderInternal(encoder_params *InputParams,
     Status = MFX_ERR_NONE;
   }
 
-  // HEVC only: warn if the driver silently downgraded the requested profile
-  // or color format (e.g. RExt 4:4:4 -> 4:2:0, SCC -> Main).
   if (Status >= MFX_ERR_NONE &&
       QSVEncodeParams.mfx.CodecId == MFX_CODEC_HEVC) {
     const mfxU16 actual_profile = QSVEncodeParams.mfx.CodecProfile;
@@ -1657,15 +1636,8 @@ mfxStatus QSVEncoder::InitEncoderInternal(encoder_params *InputParams,
     }
   }
 
-  // AVC only: chroma QP offset and/or custom quant matrices injected through
-  // SPS/PPS (see the quant matrix notes at the top of this file). The
-  // injected values are used both for the hardware encode quantization AND
-  // for the SPS/PPS emitted in the bitstream, so encoder and decoder sides
-  // stay consistent.
-  //
-  // Flow: native Init -> grab runtime headers via GetVideoParam -> rewrite
-  // SPS (scaling lists) and/or PPS (chroma offset + 8x8 lists) -> re-init
-  // with the patched headers attached.
+  // AVC: inject chroma QP offset / custom scaling lists via SPS/PPS so hardware quantization and
+  // emitted headers match. Flow: native Init -> GetVideoParam -> patch SPS/PPS -> re-init with buffer.
   if (Status >= MFX_ERR_NONE &&
       QSVEncodeParams.mfx.CodecId == MFX_CODEC_AVC) {
     const int chromaOffset =
@@ -1707,7 +1679,7 @@ mfxStatus QSVEncoder::InitEncoderInternal(encoder_params *InputParams,
       mfxStatus GvpSts = QSVEncode->GetVideoParam(&QSVEncodeParams);
 
       bool Injected = false;
-      bool spsOk = !wantMatrix;  // native SPS is fine unless a matrix is wanted
+      bool spsOk = !wantMatrix;
       bool ppsOk = false;
       if (GvpSts >= MFX_ERR_NONE && SPSPPSParams->SPSBufSize > 0 &&
           SPSPPSParams->PPSBufSize > 0) {
@@ -1780,7 +1752,6 @@ mfxStatus QSVEncoder::InitEncoderInternal(encoder_params *InputParams,
           mfxStatus ReSts = MFX_ERR_NONE;
           QSVEncode->Close();
           if (QSVUseSystemMemoryPath) {
-            // QueryIOSurf must be called before Init on the system-memory path
             mfxFrameAllocRequest IOSurfRequest[2] = {};
             ReSts = QSVEncode->QueryIOSurf(&QSVEncodeParams, IOSurfRequest);
             if (ReSts == MFX_ERR_NONE &&
@@ -1862,9 +1833,6 @@ mfxStatus QSVEncoder::Init(encoder_params *InputParams, enum codec_enum Codec,
 
 #if defined(_WIN32) || defined(_WIN64)
     if (QSVIsTextureEncoder) {
-      // Texture sharing needs a D3D11 device; create it once and hand it to
-      // the VPL session so internal texture allocations and imports use the
-      // same device.
       if (HWManager->HWDeviceHandle == nullptr) {
         Status = HWManager->CreateDevice(InputParams->dxgiAdapterIndex);
         if (Status < MFX_ERR_NONE) {
@@ -1906,11 +1874,8 @@ mfxStatus QSVEncoder::Init(encoder_params *InputParams, enum codec_enum Codec,
       }
     }
 
-    // Lookahead + EncTools on the system-memory path: the driver's LA window
-    // holds submitted frames well beyond the async task pool and the packets
-    // that surface carry dts gaps/regressions the muxer can't represent
-    // (recordings play but report a broken duration in players). force
-    // VIDEO_MEMORY when both are enabled (texture path is already video mem).
+    // LA + EncTools on system memory holds frames beyond async pool, emitting dts gaps/regressions
+    // that break player duration. Force VIDEO_MEMORY (texture path is already video memory).
     const bool ForceVideoMemory =
         !QSVIsTextureEncoder && InputParams->Lookahead && InputParams->EncTools;
     if (ForceVideoMemory) {
@@ -1927,8 +1892,6 @@ mfxStatus QSVEncoder::Init(encoder_params *InputParams, enum codec_enum Codec,
         QSVUseSystemMemoryPath = false;
         Status = InitEncoderInternal(InputParams, Codec, "");
         if (Status < MFX_ERR_NONE && !ForceVideoMemory) {
-          // A forced VIDEO_MEMORY session must not fall back to sysmem —
-          // that would silently reintroduce the broken packet timing.
           info("\tVIDEO_MEMORY init failed (%d), falling back to sysmem",
                Status);
           QSVEncode->Close();
@@ -1973,49 +1936,18 @@ mfxStatus QSVEncoder::Init(encoder_params *InputParams, enum codec_enum Codec,
     }
 
     DeriveLookaheadState();
+#if !defined(_WIN32) && !defined(_WIN64)
     Status = InitTexturePool();
     info("\tInitTexturePool status:   %d", Status);
+#endif
 
     Status = GetVideoParam(Codec);
     LogActualParams();
-
-#if defined(_WIN32) || defined(_WIN64)
-    // Pre-register all texture pool entries with VPL so we can reuse
-    // surfaces every frame without per-frame ImportFrameSurface / Release.
-    if (QSVIsTextureEncoder && HWManager && QSVMemoryInterface) {
-      const auto &Pool = HWManager->GetTexturePool();
-      QSVPreRegisteredSurfaces.reserve(Pool.size());
-      for (size_t i = 0; i < Pool.size(); i++) {
-        mfxSurfaceD3D11Tex2D TexDesc = {};
-        TexDesc.SurfaceInterface.Header.SurfaceType =
-            MFX_SURFACE_TYPE_D3D11_TEX2D;
-        TexDesc.SurfaceInterface.Header.SurfaceFlags =
-            MFX_SURFACE_FLAG_IMPORT_SHARED;
-        TexDesc.SurfaceInterface.Header.StructSize =
-            sizeof(mfxSurfaceD3D11Tex2D);
-        TexDesc.texture2D = Pool[i];
-
-        mfxFrameSurface1 *Surf = nullptr;
-        mfxStatus sts = QSVMemoryInterface->ImportFrameSurface(
-            QSVMemoryInterface, MFX_SURFACE_COMPONENT_ENCODE,
-            reinterpret_cast<mfxSurfaceHeader *>(&TexDesc), &Surf);
-        if (sts >= MFX_ERR_NONE) {
-          QSVPreRegisteredSurfaces.push_back(Surf);
-        } else {
-          warn("Pre-register texture[%zu] failed (sts=%d), fallback to nullptr",
-               i, sts);
-          QSVPreRegisteredSurfaces.push_back(nullptr);
-        }
-      }
-      info("\tPre-registered %zu texture surfaces", Pool.size());
-    }
-#endif
 
     if (QSVUseSystemMemoryPath) {
       InitSystemMemorySurfacePool();
     }
 
-    // Cache debug toggles for use in Drain (InputParams may be gone by then)
     QPStatsEnabled = InputParams->QPStatistics;
     FrameStatsEnabled = InputParams->FrameStatistics;
 
@@ -2065,8 +1997,6 @@ QSVEncoder::SetProcessingParams(struct encoder_params *InputParams,
   QSVProcessingParams.vpp.Out.FourCC = static_cast<mfxU32>(InputParams->FourCC);
   QSVProcessingParams.vpp.Out.ChromaFormat =
       static_cast<mfxU16>(InputParams->ChromaFormat);
-  // Only use VPPOutWidth/Height when scaling mode is active; otherwise
-  // fall back to the source size so OFF scaling never resizes unexpectedly.
   bool scalingActive = InputParams->VPPScalingMode.has_value();
   mfxU16 vppOutWidth = (scalingActive && InputParams->VPPOutWidth > 0)
       ? InputParams->VPPOutWidth.value()
@@ -2226,8 +2156,6 @@ QSVEncoder::SetProcessingParams(struct encoder_params *InputParams,
     info("\tImageStab skipped: not supported by this platform");
   }
 
-  // PercEnc prefilter is a per-platform VPP filter; skip stale values on
-  // hardware that lacks it so VPP Query/Init below doesn't fail.
   if (InputParams->PercEncPrefilter == true && PlatformSupportsPercEncVPP()) {
     auto PercEncPrefilterParams =
         QSVProcessingParams.AddExtBuffer<mfxExtVPPPercEncPrefilter>();
@@ -2298,8 +2226,6 @@ QSVEncoder::SetProcessingParams(struct encoder_params *InputParams,
           Status, InputParams->FourCC, InputParams->BitDepth);
     return Status;
   }
-
-  QSVProcessingAuxData = QSVEncodeCtrlParams.AddExtBuffer<mfxExtVppAuxData>();
 
   return Status;
 }
@@ -2562,7 +2488,6 @@ static constexpr std::array<FieldEntry, 1> HEVC_FIELDS{
 };
 #endif
 
-// Log driver-corrected fields by diffing before/after state using field tables.
 static void LogDriverCorrections(
     const char *Prefix,
     MFXVideoParam &Params,
@@ -2657,8 +2582,6 @@ static std::optional<mfxU64> ApplyField(void *base, std::span<const FieldEntry> 
       *reinterpret_cast<mfxU32 *>(ptr) = static_cast<mfxU32>(std::stoul(val));
       break;
     }
-    // Read back the actual value stored in the struct: type truncation may
-    // make it differ from the parsed value (e.g. mfxU16 truncating > 65535)
     return ReadFieldValue(base, e);
   }
   return std::nullopt;
@@ -2756,7 +2679,6 @@ void QSVEncoder::ApplyQPLimits(struct encoder_params *InputParams) {
       if (val < 0.0 || val > 255.0)
         return false;
       if (isVp9OrAv1) {
-        // Scale UI value (0.0-63.0) to internal (0-252), round to nearest
         int scaled = static_cast<int>(val * 4.0 + 0.5);
         out = static_cast<mfxU8>((std::min)(scaled, 255));
       } else {
@@ -2917,16 +2839,16 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
     QSVEncodeParams.mfx.LowPower = MFX_CODINGOPTION_ON;
   }
 
-  // HEVC/AV1 hardware EncTools lookahead via GAME_STREAMING requires
-  // LowPower=ON in oneVPL 26.1.5 (verified in vpl-gpu-rt source).
-  // Without it the driver returns MFX_ERR_INVALID_VIDEO_PARAM (-15).
-  // Fall back to no lookahead when LowPower is OFF.
+  // GS/LPLA lookahead fails with LowPower!=ON (-15), but the non-GS SCD pre-enc
+  // route (e.g. HEVC ICQ + Enctools) has no LowPower gate and accepts it.
   if (InputParams->Lookahead &&
       (QSVEncodeParams.mfx.CodecId == MFX_CODEC_HEVC ||
        QSVEncodeParams.mfx.CodecId == MFX_CODEC_AV1) &&
-      QSVEncodeParams.mfx.LowPower != MFX_CODINGOPTION_ON) {
+      QSVEncodeParams.mfx.LowPower != MFX_CODINGOPTION_ON &&
+      (InputParams->RateControl == MFX_RATECONTROL_CBR ||
+       InputParams->RateControl == MFX_RATECONTROL_VBR)) {
     InputParams->Lookahead = false;
-    info("\tLookahead disabled for HEVC/AV1: LowPower is OFF");
+    info("\tLookahead disabled for HEVC/AV1: LowPower is OFF (CBR/VBR)");
   }
 
   const bool IsUHD600HEVC =
@@ -2943,13 +2865,9 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
   QSVEncodeParams.mfx.RateControlMethod =
       static_cast<mfxU16>(InputParams->RateControl);
 
-  // Lookahead: promote plain VBR/ICQ to the LA variants — oneVPL ignores
-  // LookAheadDepth unless the rate control method itself is an LA variant.
-  // Verified in vpl-gpu-rt-intel-onevpl-26.1.5: LA/LA_ICQ/LA_HRD are only
-  // implemented for AVC; HEVC and AV1 return MFX_ERR_UNSUPPORTED for them.
-  // CBR is NOT promoted here — it keeps CBR and sets LookAheadDepth, which
-  // triggers EncTools LAGS hardware lookahead (IsEnctoolsLAGS in
-  // mfx_enc_common).
+  // Promote AVC VBR/ICQ to LA RC: oneVPL ignores LookAheadDepth unless RC is an LA variant
+  // (vpl-gpu-rt 26.1.5: LA/LA_ICQ/LA_HRD AVC-only; HEVC/AV1 return UNSUPPORTED). CBR is NOT promoted:
+  // keeps CBR and sets LookAheadDepth to trigger EncTools LAGS hardware lookahead (IsEnctoolsLAGS).
   if (InputParams->Lookahead &&
       QSVEncodeParams.mfx.CodecId == MFX_CODEC_AVC) {
     if (QSVEncodeParams.mfx.RateControlMethod == MFX_RATECONTROL_VBR) {
@@ -3129,9 +3047,7 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
         COParams->RefPicMarkRep = MFX_CODINGOPTION_ON;
         COParams->ResetRefList = MFX_CODINGOPTION_ON;
       }
-      COParams->FieldOutput = (InputParams->Lowpower == false)
-                                  ? MFX_CODINGOPTION_OFF
-                                  : MFX_CODINGOPTION_ON;
+      COParams->FieldOutput = GetCodingOpt(InputParams->Lowpower);
       COParams->VuiVclHrdParameters = GetCodingOpt(InputParams->HRDConformance);
     }
 
@@ -3158,11 +3074,9 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
     CO2Params->Header.BufferSz = sizeof(mfxExtCodingOption2);
     CO2Params->BufferingPeriodSEI = MFX_BPSEI_IFRAME;
     CO2Params->RepeatPPS = MFX_CODINGOPTION_OFF;
-    // ExtBRC is intentionally kept OFF:
-    // - On this GPU it causes MFX_ERR_DEVICE_FAILED (-16) at first frame
-    // - LA mode (VBR+Lookahead) also breaks — 40x target bitrate
-    // - Driver forces it OFF for non-CBR/VBR modes anyway
-    //   (mfx_h264_enc_common_hw.cpp:3810-3814)
+    // CO2.ExtBRC deliberately never set (left OFF): causes MFX_ERR_DEVICE_FAILED at first frame here,
+    // breaks LA mode (40x target bitrate), and driver forces it OFF for non-CBR/VBR anyway
+    // (mfx_h264_enc_common_hw.cpp:3810-3814).
     if (!IsUHD600HEVC) {
       // FixedFrameRate=ON can confuse the UHD600 legacy runtime's timestamp
       // handling; leave it UNKNOWN for that path.
@@ -3211,11 +3125,8 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
       }
     }
 
-    // LookAheadDepth is only meaningful for RC modes where the oneVPL driver
-    // actually uses it (the UI already prevents enabling Lookahead for others):
-    //   AVC:   CBR/VBR/ICQ. CBR = EncTools LAGS hardware, VBR/ICQ = promoted to LA.
-    //   HEVC/AV1: only CBR/VBR work via GAME_STREAMING hardware EncTools.
-    //   VP9:  no lookahead at all.
+    // LookAheadDepth is consumed on: AVC CBR (LAGS) / VBR/ICQ (LA); HEVC/AV1 CBR/VBR LPLA
+    // (hevcehw_base_enctools.cpp:430-432) or SCD pre-enc route. VP9 has no lookahead.
     if (InputParams->Lookahead == true) {
       CO2Params->LookAheadDepth = InputParams->LADepth;
     }
@@ -3273,10 +3184,7 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
     CO2Params->AdaptiveB = GetCodingOpt(InputParams->AdaptiveB);
 #endif
 
-    // LookAheadDS is AVC-only and only meaningful while lookahead is actually
-    // active -- submitting it for other codecs or with lookahead disabled just
-    // makes the driver auto-correct it back to 0 (WRN noise, user-log
-    // verified: HEVC + LowPower=OFF + stale LookAheadDS=1 -> "1 -> 0").
+    // Only submit LookAheadDS for active AVC lookahead (driver otherwise resets to 0 with WRN noise).
     if (QSVEncodeParams.mfx.CodecId == MFX_CODEC_AVC &&
         InputParams->Lookahead &&
         (InputParams->RateControl == MFX_RATECONTROL_CBR ||
@@ -3310,10 +3218,6 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
           static_cast<mfxU16>(InputParams->SkipFrame.value());
     }
 
-    // MaxFrameSize: set based on mode
-    //   mode=auto: 0 (driver decides)
-    //   mode=all: user value applied to all frames
-    //   mode=per_type: 0 (CO3 values take over)
     CO2Params->MaxFrameSize = InputParams->AdaptiveMaxFrameSize;
   }
 
@@ -3356,7 +3260,6 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
     CO3Params->WeightedPred =
         InputParams->WeightedPred.value_or(MFX_WEIGHTED_PRED_UNKNOWN);
     CO3Params->WeightedBiPred = CO3Params->WeightedPred;
-    // WeightedBiPred synced to WeightedPred (no separate UI)
 
     if (InputParams->RepartitionCheckEnable.has_value()) {
       CO3Params->RepartitionCheckEnable =
@@ -3367,8 +3270,15 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
       CO3Params->RepartitionCheckEnable = MFX_CODINGOPTION_UNKNOWN;
     }
 
-    // Set NumRefActive to match NumRefFrame; driver will clamp to HW max
-    {
+    // Precise per-type NumRefActive tables; else branch below falls back to NumRefFrame (driver clamps to HW max).
+    if (InputParams->PreciseRefActive) {
+      std::fill(CO3Params->NumRefActiveP, CO3Params->NumRefActiveP + 8,
+                InputParams->NumRefActiveP);
+      std::fill(CO3Params->NumRefActiveBL0, CO3Params->NumRefActiveBL0 + 8,
+                InputParams->NumRefActiveBL0);
+      std::fill(CO3Params->NumRefActiveBL1, CO3Params->NumRefActiveBL1 + 8,
+                InputParams->NumRefActiveBL1);
+    } else {
       mfxU16 refActive = QSVEncodeParams.mfx.NumRefFrame;
       std::fill(CO3Params->NumRefActiveP, CO3Params->NumRefActiveP + 8, refActive);
       std::fill(CO3Params->NumRefActiveBL0, CO3Params->NumRefActiveBL0 + 8, refActive);
@@ -3389,7 +3299,10 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
 
     bool needGameStreaming = false;
     const char *why = nullptr;
-    if (InputParams->Lookahead &&
+    const bool gsUsefulRC =
+        QSVEncodeParams.mfx.RateControlMethod == MFX_RATECONTROL_CBR ||
+        QSVEncodeParams.mfx.RateControlMethod == MFX_RATECONTROL_VBR;
+    if (InputParams->Lookahead && gsUsefulRC &&
         (QSVEncodeParams.mfx.CodecId == MFX_CODEC_HEVC ||
          QSVEncodeParams.mfx.CodecId == MFX_CODEC_AV1)) {
       needGameStreaming = true;
@@ -3399,12 +3312,12 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
                QSVEncodeParams.mfx.LowPower == MFX_CODINGOPTION_ON) {
       needGameStreaming = true;
       why = "H264 AdaptiveCQM (LowPower)";
-    } else if (InputParams->AdaptiveB == true) {
+    } else if (InputParams->AdaptiveB == true && gsUsefulRC) {
       // GAME_STREAMING makes the EncTools library light up supportedConfig
       // unconditionally, so CO2.AdaptiveB is never force-disabled by the
       // GopRefDist gate {1,2,4,8,16} — any B-frame count keeps working.
       needGameStreaming = true;
-      why = "AdaptiveB (any codec)";
+      why = "AdaptiveB (CBR/VBR)";
     }
 
     if (needGameStreaming) {
@@ -3427,8 +3340,6 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
       CO3Params->GPB = GetCodingOpt(InputParams->GPB);
     }
 
-    // PRefType/BRefType are user-visible only for AVC/HEVC; AV1/VP9 stay at
-    // driver defaults (UNKNOWN) even when a stale config carries p_pyramid.
     if (QSVEncodeParams.mfx.CodecId == MFX_CODEC_AVC ||
         QSVEncodeParams.mfx.CodecId == MFX_CODEC_HEVC) {
       auto *CO2Pyramid =
@@ -3518,8 +3429,7 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
 #ifndef QSV_UHD600_SUPPORT
     EncToolsParams->AdaptiveQuantMatrices = GetCodingOpt(InputParams->AdaptiveCQM);
 #endif
-    // ExtBRC is always OFF — causes MFX_ERR_DEVICE_FAILED on this GPU.
-    // AdaptiveMBQP and BRC work with the driver's built-in BRC, not ExtBRC.
+    // EncTools BRC/MBQP ride the driver's built-in BRC (CO2.ExtBRC intentionally left unset, see above).
     EncToolsParams->AdaptiveMBQP = GetCodingOpt(InputParams->EncToolsAdaptiveMBQP);
     EncToolsParams->BRC = GetCodingOpt(InputParams->EncToolsBRC);
     EncToolsParams->BRCBufferHints = GetCodingOpt(InputParams->EncToolsBRCBufferHints);
@@ -3535,8 +3445,6 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
     CODDIParams->Header.BufferId = MFX_EXTBUFF_DDI;
     CODDIParams->Header.BufferSz = sizeof(mfxExtCodingOptionDDI);
 
-    // AVC & HEVC (non-UHD600) DDI options; driver ignores fields not
-    // applicable to the codec
     CODDIParams->DirectSpatialMvPredFlag = MFX_CODINGOPTION_ON;
     CODDIParams->WeightedBiPredIdc = 2;
     CODDIParams->RefRaw = GetCodingOpt(InputParams->RawRef);
@@ -3873,7 +3781,6 @@ mfxStatus QSVEncoder::SetEncoderParams(struct encoder_params *InputParams,
          "MasteringDisplay, ContentLight, EncTools)");
   }
 
-  // Cache ROI data for per-frame use, only for AVC and HEVC (AV1/VP9 not supported)
   if (Codec != QSV_CODEC_AV1 && Codec != QSV_CODEC_VP9 &&
       InputParams->ROIEnabled) {
     CachedROIRegions = InputParams->ROIRegions;
@@ -4029,7 +3936,6 @@ mfxStatus QSVEncoder::InitTexturePool() {
 
 mfxStatus
 QSVEncoder::InitBitstreamBuffer([[maybe_unused]] enum codec_enum Codec) {
-  // Clear old bitstream before reallocating — prevents leaks on retries
   ReleaseBitstream();
   mfxU16 brcM = QSVEncodeParams.mfx.BRCParamMultiplier;
   if (brcM == 0)
@@ -4058,7 +3964,6 @@ QSVEncoder::InitBitstreamBuffer([[maybe_unused]] enum codec_enum Codec) {
 
 mfxStatus QSVEncoder::InitTaskPool([[maybe_unused]] enum codec_enum Codec) {
   QSVSyncTaskID = 0;
-  // Clear any existing tasks before reallocating — prevents leaks on retries
   ReleaseTaskPool();
   Task NewTask = {};
   QSVTaskPool.reserve(QSVEncodeParams.AsyncDepth);
@@ -4093,14 +3998,17 @@ mfxStatus QSVEncoder::InitTaskPool([[maybe_unused]] enum codec_enum Codec) {
       throw std::runtime_error(
           "InitTaskPool(): Task memory allocation error");
     }
-    auto &encInfo = QSVTaskEncodedInfo[i];
-    memset(&encInfo, 0, sizeof(encInfo));
-    encInfo.Header.BufferId = MFX_EXTBUFF_ENCODED_FRAME_INFO;
-    encInfo.Header.BufferSz = sizeof(encInfo);
-
     mfxExtBuffer **base = QSVTaskExtParamBuf.data() + i * 2;
     int numExt = 0;
-    base[numExt++] = reinterpret_cast<mfxExtBuffer *>(&encInfo);
+
+    // Attaching MFX_EXTBUFF_ENCODED_FRAME_INFO to a task makes the driver fill its per-frame QP stats.
+    if (QPStatsEnabled) {
+      auto &encInfo = QSVTaskEncodedInfo[i];
+      memset(&encInfo, 0, sizeof(encInfo));
+      encInfo.Header.BufferId = MFX_EXTBUFF_ENCODED_FRAME_INFO;
+      encInfo.Header.BufferSz = sizeof(encInfo);
+      base[numExt++] = reinterpret_cast<mfxExtBuffer *>(&encInfo);
+    }
 
     if (FrameStatsEnabled) {
       auto &qi = QSVTaskQualityInfo[i];
@@ -4158,7 +4066,6 @@ mfxStatus QSVEncoder::ChangeBitstreamSize(mfxU32 NewSize) {
 
   mfxU32 DataLen = QSVBitstream.DataLength;
   if (QSVBitstream.DataLength) {
-    // a smaller NewSize is a caller error; don't silently truncate
     if (NewSize < DataLen) {
       AlignedFree(Data);
       throw std::runtime_error(
@@ -4592,7 +4499,6 @@ void QSVEncoder::LogActualParams() {
 
   auto *EncTools = QSVEncodeParams.GetExtBuffer<mfxExtEncToolsConfig>();
   if (EncTools) {
-    // order matches mfxExtEncToolsConfig field layout (mfxenctools.h)
     info("\tEncTools sub-options:");
     info("\t  AdaptiveI: %s",
          GetCodingOptStatus(EncTools->AdaptiveI).c_str());
@@ -4688,7 +4594,6 @@ void QSVEncoder::LogActualParams() {
     }
   }
 
-  // VPP filter status
   {
     auto *MCTF = QSVProcessingParams.GetExtBuffer<mfxExtVppMctf>();
     if (MCTF) {
@@ -4822,7 +4727,6 @@ void QSVEncoder::LogActualParams() {
     }
   }
 
-  // custom coding options deferred from ParseCustomCodingOptions
   if (!m_CustomCodingOptions.empty()) {
     info("\tCustom Coding Options:");
     auto *CODDI = QSVEncodeParams.GetExtBuffer<mfxExtCodingOptionDDI>();
@@ -5084,7 +4988,6 @@ mfxStatus QSVEncoder::EncodeFrameSystemMemory(mfxU64 TS, uint8_t **FrameData,
           "Encode(): surface pool starved - unrecoverable error");
     }
 
-    // Sync the oldest pending task (QSVSyncTaskID points to it)
     mfxU32 syncRetries = 0;
     unsigned busyCount = 0;
     constexpr mfxU32 MAX_SYNC_RETRIES = 50; // 50 * 100ms = 5s max wait
@@ -5123,7 +5026,7 @@ mfxStatus QSVEncoder::EncodeFrameSystemMemory(mfxU64 TS, uint8_t **FrameData,
         throw std::runtime_error(
             "Encode(): Sync operation failed - unrecoverable error");
       }
-      break; // SyncStatus >= MFX_ERR_NONE — done
+      break;
     }
 
     // Never loop past a finished bitstream: a second swap would overwrite
@@ -5149,7 +5052,6 @@ mfxStatus QSVEncoder::EncodeFrameSystemMemory(mfxU64 TS, uint8_t **FrameData,
     QSVTaskPool[QSVSyncTaskID].Bitstream.DataOffset = 0;
     QSVTaskPool[QSVSyncTaskID].SyncPoint = nullptr;
     TaskID = QSVSyncTaskID;
-    // same as m_nFirstSyncTask in official obs-qsv11
     QSVSyncTaskID =
         (QSVSyncTaskID + 1) % static_cast<int>(QSVTaskPool.size());
     *Bitstream = &QSVBitstream;
@@ -5159,7 +5061,6 @@ mfxStatus QSVEncoder::EncodeFrameSystemMemory(mfxU64 TS, uint8_t **FrameData,
     SurfID = GetFreeSurface();
   }
 
-  // Use surface directly from the pool — not bound to any task
   mfxFrameSurface1 *EncodeSurface = &QSVSystemMemPool[SurfID].Surface;
   QSVTaskPool[TaskID].Surface = EncodeSurface;
 
@@ -5219,8 +5120,7 @@ mfxStatus QSVEncoder::SyncAndSwapPendingTask(mfxBitstream **Bitstream) {
   mfxSyncPoint syncPoint = nullptr;
   Task taskCopy;
 
-  // Step 1: find the pending task and grab its data under lock; don't sync
-  // here — release the lock quickly so GetFreeTaskIndex doesn't block others.
+  // Grab pending task descriptor under lock, release before syncing so task allocation never blocks.
   {
     std::lock_guard<std::mutex> lock(QSVTaskPoolMutex);
     poolSize = static_cast<int>(QSVTaskPool.size());
@@ -5257,9 +5157,7 @@ mfxStatus QSVEncoder::SyncAndSwapPendingTask(mfxBitstream **Bitstream) {
     QSVSyncTaskID = (QSVSyncTaskID + 1) % poolSize;
   }
 
-  // Step 2: sync outside the lock so other threads can get free tasks while we wait
   mfxStatus SyncStatus = MFX_ERR_NONE;
-  // bounded: an endless IN_EXECUTION here means a wedged pipeline — hang guard
   constexpr mfxU32 MAX_SYNC_RETRIES = 50;
   mfxU32 syncRetries = 0;
   while (syncPoint != nullptr) {
@@ -5299,20 +5197,13 @@ mfxStatus QSVEncoder::SyncAndSwapPendingTask(mfxBitstream **Bitstream) {
     }
   }
 
-  // Step 3: extract QP stats (read-only from taskCopy, no lock needed).
   if (QPStatsEnabled) {
     RecordQPFromBitstream(taskCopy.Bitstream);
   }
 
-  // Step 4: swap bitstream back into the pool (re-lock for write). re-read
-  // the slot's descriptor AFTER the sync instead of using the pre-sync
-  // taskCopy: the driver writes the encoded output (DataLength, FrameType)
-  // into the slot's mfxBitstream during SyncOperation, so the pre-sync copy
-  // is stale exactly for frames whose output lands inside the wait —
-  // swapping it in returned a DataLength==0 bitstream, the real output was
-  // reset away and the frame was silently lost (missing-reference corruption
-  // until the next IDR). EncodeFrameSystemMemory's sync loop reads the slot
-  // after sync for the same reason.
+  // Re-read slot descriptor AFTER sync (under lock), never use pre-sync taskCopy: driver writes
+  // DataLength/FrameType into slot's mfxBitstream during SyncOperation. Swapping in the stale pre-sync
+  // copy returned DataLength==0 and reset away real output (lost frame -> missing refs until next IDR).
   {
     std::lock_guard<std::mutex> lock(QSVTaskPoolMutex);
     mfxU8 *DataTemp = QSVBitstream.Data;
@@ -5370,8 +5261,7 @@ mfxStatus QSVEncoder::DrainAndRetrieveBitstream(mfxBitstream **Bitstream) {
   constexpr size_t MAX_INFLIGHT_FLUSHES = 8;
   if (m_FlushRing.empty()) {
     m_FlushRing.resize(MAX_INFLIGHT_FLUSHES);
-    // start smaller than the (possibly huge) HRD buffer and grow on demand;
-    // drained frames go straight to the caller, no ext buffers needed here
+    // Start flush buffers at min(MaxLength, 8 MiB) and grow on demand; frames go straight to caller.
     const mfxU32 FlushBsSize =
         std::min<mfxU32>(QSVBitstream.MaxLength, 8u << 20);
     for (auto &Slot : m_FlushRing) {
@@ -5383,8 +5273,6 @@ mfxStatus QSVEncoder::DrainAndRetrieveBitstream(mfxBitstream **Bitstream) {
 
   mfxStatus sts = MFX_ERR_NONE;
   for (int Pass = 0; Pass < 250; Pass++) {
-    // top the pipeline up — only while outputs are pending (and, once the
-    // driver refused with -5, only while pool tasks are pending)
     if (!m_FlushExhausted && !m_FlushBroken &&
         m_FlushInFlight.size() < MAX_INFLIGHT_FLUSHES &&
         m_OutputsRetrieved < m_AcceptedSubmits &&
@@ -5396,7 +5284,6 @@ mfxStatus QSVEncoder::DrainAndRetrieveBitstream(mfxBitstream **Bitstream) {
       sts = QSVEncode->EncodeFrameAsync(nullptr, nullptr, &Slot.Bs, &sp);
       if (sts == MFX_ERR_NOT_ENOUGH_BUFFER ||
           sts == MFX_ERR_MORE_BITSTREAM) {
-        // one frame didn't fit — double this slot and retry the same submit
         Slot.Storage.resize(Slot.Bs.MaxLength * 2);
         Slot.Bs.Data = Slot.Storage.data();
         Slot.Bs.MaxLength *= 2;
@@ -5410,7 +5297,6 @@ mfxStatus QSVEncoder::DrainAndRetrieveBitstream(mfxBitstream **Bitstream) {
         // accepted-forever-stuck flush above happens.
         m_FlushRefusedOnce = true;
       } else if (sts == MFX_WRN_DEVICE_BUSY) {
-        // retry the same slot on a later pass
       } else if (sts < MFX_ERR_NONE && sts != MFX_ERR_NULL_PTR) {
         warn("DrainAndRetrieve: EncodeFrameAsync flush error: %d", sts);
         return sts;
@@ -5423,10 +5309,8 @@ mfxStatus QSVEncoder::DrainAndRetrieveBitstream(mfxBitstream **Bitstream) {
       }
     }
 
-    // Step 1: pull frames already sitting in the async task pool — these are
-    // the last AsyncDepth frames submitted during normal feed.  Loop back
-    // here after each one: lookahead-held tasks sync with FrameInfo but no
-    // bitstream output, and the frames still behind them must keep flowing.
+    // Drain async pool tasks first, looping back: lookahead-held tasks sync with FrameInfo but no
+    // bitstream output, and frames still queued behind them must keep flowing.
     sts = SyncAndSwapPendingTask(Bitstream);
     if (sts == MFX_ERR_NONE && *Bitstream && (*Bitstream)->DataLength > 0) {
       return MFX_ERR_NONE;
@@ -5435,10 +5319,7 @@ mfxStatus QSVEncoder::DrainAndRetrieveBitstream(mfxBitstream **Bitstream) {
       return sts;
     }
 
-    // Step 2: retire in-flight flushes FIFO until one actually carries a
-    // frame.  Bound the wait — a flush op that hasn't landed in 2s is the
-    // accepted-forever-stuck kind, and waiting longer just freezes the
-    // caller (the whole dialog, when the re-encoder drains on the UI thread).
+    // Retire in-flight flushes FIFO with a bounded 2s wait so a stuck flush never freezes the caller.
     while (!m_FlushInFlight.empty()) {
       auto [SyncPoint, SlotIdx] = m_FlushInFlight.front();
       mfxStatus SyncSts = MFX_ERR_NONE;
@@ -5495,8 +5376,6 @@ void QSVEncoder::ResetFlushState() {
   m_FlushInFlight.clear();
   m_FlushRingHead = 0;
   m_FlushExhausted = false;
-  // the Reset rebuilt the pipeline — flush may work again even if it was
-  // wedged before
   m_FlushBroken = false;
   // m_FlushRefusedOnce stays: it's a driver trait, not session state
   // m_FlushAbandonedOps stays: abandoned ops are still outstanding driver-side
@@ -5506,9 +5385,9 @@ void QSVEncoder::ResetFlushState() {
 mfxStatus QSVEncoder::EncodeFrameRetryLoop(mfxFrameSurface1 *Surface,
                                             mfxEncodeCtrl *Ctrl, int TaskID,
                                             mfxU32 MaxRetries) {
-  constexpr mfxU32 YIELD_THRESHOLD = 10;       // yield timeslice for first 10 attempts
-  constexpr mfxU32 MAX_BACKOFF_MS = 64;        // max backoff 64ms
-  constexpr mfxU32 BITSTREAM_GROW_FACTOR = 2;  // bitstream buffer growth factor
+  constexpr mfxU32 YIELD_THRESHOLD = 10;
+  constexpr mfxU32 MAX_BACKOFF_MS = 64;
+  constexpr mfxU32 BITSTREAM_GROW_FACTOR = 2;
 
   mfxU32 EncodeRetryCount = 0;
   for (;;) {
@@ -5554,7 +5433,6 @@ mfxStatus QSVEncoder::EncodeFrameRetryLoop(mfxFrameSurface1 *Surface,
       break;
     }
 
-    // Non-BUSY warning without sync point — driver shouldn't do this, but reset and retry.
     if (MFX_ERR_NONE < Status) [[unlikely]] {
       debug("EncodeFrameAsync[%d] warning=0x%x no sync point, retrying", TaskID, Status);
       QSVTaskPool[TaskID].SyncPoint = nullptr;
@@ -5575,10 +5453,8 @@ mfxStatus QSVEncoder::EncodeFrameRetryLoop(mfxFrameSurface1 *Surface,
            "increased by %d times. New value: %d KB",
            BITSTREAM_GROW_FACTOR, (newSize / 8 / 1000));
     } else if (MFX_ERR_MORE_DATA == Status) [[unlikely]] {
-      // The driver buffered the frame (lookahead / B-frame reorder window) —
-      // it is NOT lost and will be emitted by a later sync or drain.  The
-      // throttle keeps the pipeline back-pressure visible in the log without
-      // flooding it during the lookahead fill period.
+      // MORE_DATA: frame buffered in driver lookahead/reorder window (not lost); emitted by later
+      // sync or drain. Throttle skip logging to show back-pressure without flooding.
       m_SubmitSkipCount++;
       if (m_SubmitSkipCount == 1 || (m_SubmitSkipCount % 300) == 0) {
         mfxU16 PendingTasks = 0, LockedSurfaces = 0;
@@ -5692,25 +5568,17 @@ mfxStatus QSVEncoder::EncodeTexture(mfxU64 TS, void *TextureHandle,
       m_OutputsRetrieved++;
   }
 
-  try {
-    HWManager->CopyTexture(Texture, TextureHandle, LockKey,
-                           static_cast<mfxU64 *>(NextKey));
-  } catch (const std::exception &e) {
-    error("Encode(): CopyTexture failed: %s", e.what());
-    throw;
-  }
-
 #if defined(_WIN32) || defined(_WIN64)
-  // use the pre-registered surface: imported once at init, lives for the
-  // encoder lifetime (no per-frame ImportFrameSurface).
-  size_t texIdx = HWManager->GetLastTextureIndex();
-  if (texIdx >= QSVPreRegisteredSurfaces.size() ||
-      !QSVPreRegisteredSurfaces[texIdx]) {
-    error("Pre-registered surface[%zu] unavailable (pool=%zu)",
-          texIdx, QSVPreRegisteredSurfaces.size());
-    throw std::runtime_error("Encode(): Pre-registered surface unavailable");
+  // VPL pool surfaces are tracked against pending encode and DPB references.
+  if (QSVProcessingEnable)
+    Status = QSVProcessing->GetSurfaceIn(&QSVEncodeSurface);
+  else
+    Status = QSVEncode->GetSurface(&QSVEncodeSurface);
+  if (Status < MFX_ERR_NONE || !QSVEncodeSurface) {
+    error("Encode(): GetSurface failed (sts=%d)", Status);
+    QSVEncodeSurface = nullptr;
+    throw std::runtime_error("Encode(): GetSurface failed");
   }
-  QSVEncodeSurface = QSVPreRegisteredSurfaces[texIdx];
 #else
   Status = QSVMemoryInterface->ImportFrameSurface(
       QSVMemoryInterface, MFX_SURFACE_COMPONENT_ENCODE,
@@ -5725,24 +5593,38 @@ mfxStatus QSVEncoder::EncodeTexture(mfxU64 TS, void *TextureHandle,
   QSVEncodeSurface->Data.TimeStamp = TS;
 
   try {
+#if defined(_WIN32) || defined(_WIN64)
+    mfxHDL NativeHandle = nullptr;
+    mfxResourceType ResourceType = MFX_RESOURCE_SYSTEM_SURFACE;
+    Status = QSVEncodeSurface->FrameInterface->GetNativeHandle(
+        QSVEncodeSurface, &NativeHandle, &ResourceType);
+    if (Status < MFX_ERR_NONE || ResourceType != MFX_RESOURCE_DX11_TEXTURE ||
+        NativeHandle == nullptr) {
+      error("Encode(): GetNativeHandle failed (sts=%d, type=%d)", Status,
+            static_cast<int>(ResourceType));
+      throw std::runtime_error("Encode(): GetNativeHandle failed");
+    }
+    HWManager->CopyTexture(Texture, TextureHandle, LockKey,
+                           static_cast<mfxU64 *>(NextKey),
+                           static_cast<ID3D11Texture2D *>(NativeHandle));
+#else
+    HWManager->CopyTexture(Texture, TextureHandle, LockKey,
+                           static_cast<mfxU64 *>(NextKey));
+#endif
+
     if (QSVProcessingEnable) {
       Status = QSVProcessing->GetSurfaceOut(&QSVProcessingSurface);
 
       for (;;) {
         Status = QSVProcessing->RunFrameVPPAsync(
-            QSVEncodeSurface, QSVProcessingSurface, QSVProcessingAuxData,
+            QSVEncodeSurface, QSVProcessingSurface, nullptr,
             &QSVProcessingSyncPoint);
         if (MFX_ERR_NONE == Status) {
           break;
         } else if (MFX_ERR_MORE_DATA == Status) {
           // VPP consumed input but needs more frames.
-#if defined(_WIN32) || defined(_WIN64)
-          // Don't release QSVEncodeSurface — it's pre-registered.
-          QSVEncodeSurface = nullptr;
-#else
           QSVEncodeSurface->FrameInterface->Release(QSVEncodeSurface);
           QSVEncodeSurface = nullptr;
-#endif
           QSVProcessingSurface->FrameInterface->Release(QSVProcessingSurface);
           QSVProcessingSurface = nullptr;
           return Status;
@@ -5753,13 +5635,8 @@ mfxStatus QSVEncoder::EncodeTexture(mfxU64 TS, void *TextureHandle,
       }
 
       // VPP holds its own internal reference to the input surface.
-#if defined(_WIN32) || defined(_WIN64)
-      // Don't release the pre-registered surface — just drop our pointer.
-      QSVEncodeSurface = nullptr;
-#else
       QSVEncodeSurface->FrameInterface->Release(QSVEncodeSurface);
       QSVEncodeSurface = nullptr;
-#endif
     }
 
     bool roiActive = !CachedROIRegions.empty();
@@ -5787,26 +5664,23 @@ mfxStatus QSVEncoder::EncodeTexture(mfxU64 TS, void *TextureHandle,
       }
 
       QSVProcessingSurface->FrameInterface->Release(QSVProcessingSurface);
+      QSVProcessingSurface = nullptr;
     }
-#if defined(_WIN32) || defined(_WIN64)
-    // Don't release QSVEncodeSurface — it's pre-registered.
-#else
-    QSVEncodeSurface->FrameInterface->Release(QSVEncodeSurface);
-#endif
+
+    if (QSVEncodeSurface) {
+      QSVEncodeSurface->FrameInterface->Release(QSVEncodeSurface);
+      QSVEncodeSurface = nullptr;
+    }
 
   } catch (...) {
-    if (QSVProcessingEnable && QSVProcessingSurface) {
+    if (QSVProcessingSurface) {
       QSVProcessingSurface->FrameInterface->Release(QSVProcessingSurface);
       QSVProcessingSurface = nullptr;
     }
-#if defined(_WIN32) || defined(_WIN64)
-    // Don't release QSVEncodeSurface — pre-registered surfaces are cleaned up in ClearData.
-#else
     if (QSVEncodeSurface) {
       QSVEncodeSurface->FrameInterface->Release(QSVEncodeSurface);
+      QSVEncodeSurface = nullptr;
     }
-#endif
-    QSVEncodeSurface = nullptr;
     throw;
   }
 
@@ -5955,7 +5829,6 @@ mfxStatus QSVEncoder::EncodeFrame(mfxU64 TS, uint8_t **FrameData,
       }
     } while (Status == MFX_ERR_MORE_SURFACE);
 
-    // Release VPP input surface immediately – VPP holds its own reference.
     QSVEncodeSurface->FrameInterface->Release(QSVEncodeSurface);
     QSVEncodeSurface = nullptr;
   }
@@ -6060,7 +5933,6 @@ void QSVEncoder::SetupROIEncodeCtrl() {
     roiParams->ROI[i].DeltaQP = CachedROIRegions[i].DeltaQP;
   }
 
-  // Only log on the first call per instance (avoid log spam)
   if (!ROIFirstLogDone) {
     ROIFirstLogDone = true;
     blog(LOG_INFO,
@@ -6080,15 +5952,12 @@ void QSVEncoder::SetupROIEncodeCtrl() {
   }
 }
 
-// Per-frame QP tracking
-
 void QSVEncoder::RecordQPFromBitstream(const mfxBitstream &bs) {
   mfxU16 qp = 0;
   mfxU32 mad = 0;
   mfxU16 brcPanic = 0;
 
   if (QSVEncodeParams.mfx.CodecId == MFX_CODEC_VP9) {
-    // VP9 encoder doesn't fill mfxExtEncodedFrameInfo; parse bitstream for QP
     qp = ExtractVP9QP(std::span<const uint8_t>(
         bs.Data + bs.DataOffset, bs.DataLength));
   } else if (QSVEncodeParams.mfx.CodecId == MFX_CODEC_AV1) {
@@ -6280,9 +6149,7 @@ void QSVEncoder::LogFrameStats() {
   }
 }
 
-// Dump SPS/PPS/VPS raw bytes as hex for debugging bitstream header issues.
 void QSVEncoder::LogVideoHeaderHexDump() {
-  // VP9 has no SPS/PPS/VPS NAL units (uses uncompressed frame header)
   if (QSVEncodeParams.mfx.CodecId == MFX_CODEC_VP9) {
     blog(LOG_INFO, "[QSV VPL] VideoHeader: VP9 has no SPS/PPS/VPS "
                    "(uncompressed frame header)");
@@ -6346,7 +6213,6 @@ void QSVEncoder::AppendQpSeiToBitstream(mfxBitstream &bs) {
         }
       }
     }
-    // Format: "I:cnt,min,max,avg,med|"
     char buf[64];
     int n = snprintf(buf, sizeof(buf), "%c:%llu,%u,%u,%.2f,%u|",
                      label,
@@ -6416,7 +6282,6 @@ void QSVEncoder::AppendQpSeiToBitstream(mfxBitstream &bs) {
   memcpy(dst, buf, pos);
   bs.DataLength += static_cast<mfxU32>(pos);
 
-  // Keep a copy for external retrieval
   QpStatsSeiBuffer.assign(buf, buf + pos);
 }
 
@@ -6454,8 +6319,7 @@ mfxStatus QSVEncoder::Drain() {
   };
 
   auto SyncUntilDone = [this](mfxSyncPoint SyncPoint) -> mfxStatus {
-    constexpr int MAX_WAITS = 2; // 2 x 2s — healthy ops land in ms, so 4s
-                                 // already means the op is never coming back
+    constexpr int MAX_WAITS = 2;  // 2 x 2s: healthy ops land in ms, so 4s means the op never returns
     mfxStatus SyncSts = MFX_ERR_NONE;
     for (int Wait = 0; Wait < MAX_WAITS; Wait++) {
       SyncSts = MFXVideoCORE_SyncOperation(QSVSession, SyncPoint, 2000);
@@ -6475,15 +6339,13 @@ mfxStatus QSVEncoder::Drain() {
   int drainedFrames = 0;
   int BusyRun = 0;
   size_t RingHead = 0;
-  std::vector<std::pair<mfxSyncPoint, size_t>> InFlight; // FIFO of pending ops
+  std::vector<std::pair<mfxSyncPoint, size_t>> InFlight;  // FIFO of (SyncPoint, FlushSlot index) in submission order
   while (Status >= MFX_ERR_NONE && iter++ < MAX_DRAIN_ITERS &&
          !m_DrainStalled) {
-    // same probe gate as DrainAndRetrieveBitstream — never probe an empty
     const bool FlushAllowed =
         !m_FlushBroken && m_OutputsRetrieved < m_AcceptedSubmits &&
         (!m_FlushRefusedOnce || CountPendingTasks() > 0);
     if (!FlushAllowed) {
-      // retire whatever is already outstanding, then stop probing
       for (auto &[SyncPoint, SlotIdx] : InFlight) {
         if (m_DrainStalled)
           break;
@@ -6512,8 +6374,6 @@ mfxStatus QSVEncoder::Drain() {
         m_DeviceFailed = true;
         break;
       }
-      // SyncOperation may return MFX_ERR_NULL_PTR on some drivers when the
-      // sync point is a no-op during drain. This is benign.
       if (SyncSts < MFX_ERR_NONE) {
         warn("Drain sync warning: %d", SyncSts);
       }
@@ -6592,7 +6452,6 @@ mfxStatus QSVEncoder::Drain() {
   }
   Status = MFX_ERR_NONE;
 
-  // Sync and extract QP from any remaining pending tasks
   for (auto &Task : QSVTaskPool) {
     if (m_DrainStalled) {
       warn("Drain: skipping remaining pending-task syncs — pipeline stuck");
@@ -6637,7 +6496,6 @@ mfxStatus QSVEncoder::Drain() {
             }
           }
 
-          // Extract MSE/PSNR from QualityInfoOutput
           double psnr[3] = {0.0, 0.0, 0.0};
           if (FrameStatsEnabled && Task.Bitstream.ExtParam &&
               Task.Bitstream.NumExtParam > 0) {
@@ -6725,7 +6583,6 @@ void QSVEncoder::WarmUpSystemMemoryPipeline() {
   uint8_t *Data[3] = {Y.data(), UV.data(), nullptr};
   uint32_t Linesize[2] = {W * bytesPerPx, W * bytesPerPx};
 
-  // keep dummy frames out of the QP/frame statistics
   const bool qpSaved = QPStatsEnabled;
   const bool fsSaved = FrameStatsEnabled;
   QPStatsEnabled = false;
@@ -6743,18 +6600,8 @@ void QSVEncoder::WarmUpSystemMemoryPipeline() {
       FrameStatsEnabled = fsSaved;
       return;
     }
-    // returned bitstreams are dropped — warm-up frames never reach OBS
   }
 
-  // Drain the pipeline: with lookahead the driver buffers every submitted
-  // frame (MORE_DATA on submit means "consumed, no output yet"), so syncing
-  // pending tasks alone never surfaces them. sync pending tasks first, then
-  // flush the lookahead-held frames with null submits until the driver
-  // reports MORE_DATA. this both pays the one-time driver init costs and
-  // leaves the encoder quiesced — Reset with frames still in flight is
-  // rejected (MFX_ERR_NOT_FOUND) and the dummy frames then leak into the
-  // real stream as its first packets, with timestamps that make every
-  // downstream muxer reject the stream.
   int synced = 0;
   for (int drain = 0; drain < WARMUP_FRAMES + 32; drain++) {
     mfxBitstream *bs = nullptr;
@@ -6784,8 +6631,6 @@ void QSVEncoder::WarmUpSystemMemoryPipeline() {
     Tmp.ExtParam = nullptr;
     mfxStatus rst = QSVEncode->Reset(&Tmp);
     if (rst == MFX_ERR_NONE) {
-      // the warm-up drain set m_FlushExhausted and the Reset rebuilt the
-      // driver-side lookahead — re-arm the flush for the real stream
       ResetFlushState();
       info("\tWarm-up done (%d frames, %d drained), reset OK", WARMUP_FRAMES,
            synced);
@@ -6799,8 +6644,6 @@ void QSVEncoder::WarmUpSystemMemoryPipeline() {
 
 // Don't call EncodeFrameAsync here — it'd eat the first IDR slot
 void QSVEncoder::WarmUpEncoder() {
-  // Texture-encoder path: surfaces are already pre-registered in Init,
-  // which triggers VPL internal resource tracking.  No extra warm-up needed.
   if (QSVIsTextureEncoder && HWManager) {
     info("Encoder warm-up (texture) — pre-registered surfaces already imported");
     return;
@@ -6908,8 +6751,6 @@ mfxStatus QSVEncoder::ClearData() {
       QSVProcessing = nullptr;
       QSVSession = nullptr;
       QSVLoader = nullptr;
-      // forget our device bookkeeping so the next session builds a fresh
-      // one instead of reusing the wedged device
       if (HWManager::HWEncoderCounter > 0) {
         HWManager::HWEncoderCounter--;
       }

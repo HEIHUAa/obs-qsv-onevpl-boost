@@ -92,11 +92,10 @@ extern size_t AdaptersCount;
 // One entry per encoding-capable Intel adapter, in the same order as the
 // implementation indices MFXCreateSession accepts (i-th Intel adapter).
 struct qsv_gpu_info {
-  int ImplIndex;    // value stored in the "Select GPU" dropdown / impl index
-  std::string Name; // human-readable adapter name for the dropdown label
+  int ImplIndex;
+  std::string Name;
 };
 
-// Cached at first call; the adapter set cannot change while OBS runs.
 const std::vector<qsv_gpu_info> &GetIntelGpuList();
 
 // "gpu_number" setting -> MFXCreateSession implementation index.
@@ -129,7 +128,6 @@ void RegisterEncoderData(obs_encoder_t *Encoder, plugin_context *Context);
 void UnregisterEncoderData(obs_encoder_t *Encoder);
 plugin_context *LookupEncoderData(obs_encoder_t *Encoder);
 
-// Pending ROI config, applied when a matching encoder type is created
 struct pending_roi_config {
   std::vector<encoder_params::roi_region> Regions;   // pixel values (legacy / cache)
   std::vector<encoder_params::normalized_roi_region> NormalizedRegions; // 0-1 fractions
@@ -142,7 +140,6 @@ extern std::mutex PendingROIMutex;
 extern pending_roi_config GlobalROIConfig;
 extern std::mutex GlobalROIConfigMutex;
 
-// Format a double with minimal precision, no scientific notation, trimmed trailing zeros
 std::string FormatROIDouble(double Value);
 
 // Serialize/deserialize normalized ROI regions: "l,t,r,b,dqp|l,t,r,b,dqp"
@@ -158,18 +155,15 @@ void ApplyROIConfigToEncoder(
     const std::vector<encoder_params::normalized_roi_region> &NormRegions,
     mfxU16 Mode, bool Enabled);
 
-// Convert 0-1 normalized ROI coords to pixel values. If Alignment>0, rounds to nearest boundary.
 std::vector<encoder_params::roi_region> NormalizeROIToPixel(
     const std::vector<encoder_params::normalized_roi_region> &NormRegions,
     mfxU16 OutWidth, mfxU16 OutHeight,
     mfxU16 Alignment = 0);
 
-// Expand gradient ROI regions into sub-rectangles with interpolated DeltaQP falloff
 std::vector<encoder_params::roi_region> ExpandGradientRegions(
     const std::vector<encoder_params::roi_region> &Input,
     mfxU16 OutWidth, mfxU16 OutHeight);
 
-// ROI coordinate alignment: AVC=16px (macroblock), HEVC=32px, AV1=16px
 constexpr inline mfxU16 GetCodecAlignment(enum codec_enum Codec) {
   switch (Codec) {
   case QSV_CODEC_HEVC:
@@ -184,7 +178,6 @@ constexpr inline mfxU16 GetCodecAlignment(enum codec_enum Codec) {
 void SaveROIToEncoderSettings(plugin_context *Context);
 void LoadROIFromEncoderSettings(plugin_context *Context);
 
-// Save/load GlobalROIConfig to/from per-profile INI (<profile>/obs-qsv-onevpl-roi.ini)
 void SaveROIConfigToFile();
 bool LoadROIConfigFromFile();
 
@@ -209,7 +202,6 @@ static inline void ParseOptionalBool(std::string_view Data,
 void avx2_memcpy(uint8_t *Dst, const uint8_t *Src,
                  unsigned long long Size);
 
-// HEVC bitstream parsing helpers
 uint32_t hevc_read_bits(const uint8_t *data, size_t max_size,
                         size_t &byte_pos, int &bit_pos, int n);
 uint32_t hevc_read_uev(const uint8_t *data, size_t max_size,

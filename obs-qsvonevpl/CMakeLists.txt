@@ -64,7 +64,7 @@ target_compile_options(obs-qsvonevpl PRIVATE
   $<$<CONFIG:Release>:/Zc:inline>
   $<$<CONFIG:Debug>:/Od>
   $<$<CONFIG:Release>:/Oi>
-  $<$<CONFIG:Release>:/Ob3>
+  $<$<CONFIG:Release>:/Ob1>
   $<$<CONFIG:Release>:/Qpar>
   /MP
   $<$<CONFIG:Release>:/GL>
@@ -169,7 +169,7 @@ if(WIN32)
       $<$<CONFIG:Release>:/Zc:inline>
       $<$<CONFIG:Debug>:/Od>
       $<$<CONFIG:Release>:/Oi>
-      $<$<CONFIG:Release>:/Ob3>
+      $<$<CONFIG:Release>:/Ob1>
       $<$<CONFIG:Release>:/Qpar>
       /MP
       $<$<CONFIG:Release>:/GL>

@@ -1,20 +1,14 @@
-// encoder_option_rules.hpp -- declarative option dependency table.
-// Consumers: obs-qsv-onevpl-plugin-init.cpp (drives obs_property visible/enabled
-// state) and encoder_params_parser.hpp (SanitizeConflicts neutralizes conflicting
-// values before the mfx params are built).  Every rule cites its source in the
-// oneVPL GPU RT runtime tree in docs/option-dependency-matrix.md -- update the
-// doc first, then this table.
-// Policy: codec-driven / rate-control-driven gating and platform capability
-// gates (probed features) are Hide; other-option and driver-level conflicts are
-// Gray (control stays dimmed, value kept, optional `reason` appended to the "?"
-// tooltip).  `neutral` rows are also sanitized at parse time -- combos that
-// would hard-fail Init or that the old UI snapped back.
+// Declarative option dependency table: drives obs property visible/enabled state (plugin-init.cpp)
+// and pre-Init conflict neutralization (encoder_params_parser.hpp SanitizeConflicts).
+// Policy: codec/RC/platform-capability gates use Hide; option/driver conflicts use Gray.
+// Citations refer to docs/option-dependency-matrix.md -- update the doc first, then this table.
 #pragma once
 
 #include "common_utils.hpp"
 
 #include <array>
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -24,19 +18,19 @@
 namespace qsv_rules {
 
 enum class Op : uint8_t {
-  StrEq,    // string value of opt equals a
-  StrNe,    // string value of opt differs from a
-  StrIn,    // string value of opt is one of a/b/c
-  StrNotIn, // string value of opt is none of a/b/c
-  IntEq,    // int value of opt == num
-  IntNe,    // int value of opt != num
-  IntGt,    // int value of opt >  num
-  IntLt,    // int value of opt <  num
-  FieldGt,  // int value of opt >  int value of rhs (cross-option compare)
-  BoolIs,   // opt is an obs bool item; holds when get_bool == (num != 0)
-  Feature,  // opt names a platform feature, resolved via the callback
-  FeatureNot, // holds when the feature is NOT available
-  Never,    // always false -- for "this option never applies to this codec"
+  StrEq,
+  StrNe,
+  StrIn,
+  StrNotIn,
+  IntEq,
+  IntNe,
+  IntGt,
+  IntLt,
+  FieldGt,  // opt int value > rhs option int value
+  BoolIs,  // obs bool item == (num != 0)
+  Feature,  // opt names a feature resolved via FeatureFn
+  FeatureNot,
+  Never,
 };
 
 struct Cond {
@@ -45,8 +39,10 @@ struct Cond {
   const char *a = nullptr;
   const char *b = nullptr;
   const char *c = nullptr;
+  const char *d = nullptr;
+  const char *e = nullptr;
   int num = 0;
-  const char *rhs = nullptr; // FieldGt right-hand side option
+  const char *rhs = nullptr;
 };
 
 constexpr Cond Is(const char *opt, const char *v) {
@@ -56,12 +52,14 @@ constexpr Cond IsNot(const char *opt, const char *v) {
   return Cond{.op = Op::StrNe, .opt = opt, .a = v};
 }
 constexpr Cond OneOf(const char *opt, const char *a, const char *b = nullptr,
-                     const char *c = nullptr) {
-  return Cond{.op = Op::StrIn, .opt = opt, .a = a, .b = b, .c = c};
+                     const char *c = nullptr, const char *d = nullptr,
+                     const char *e = nullptr) {
+  return Cond{.op = Op::StrIn, .opt = opt, .a = a, .b = b, .c = c, .d = d, .e = e};
 }
 constexpr Cond NoneOf(const char *opt, const char *a, const char *b = nullptr,
-                      const char *c = nullptr) {
-  return Cond{.op = Op::StrNotIn, .opt = opt, .a = a, .b = b, .c = c};
+                      const char *c = nullptr, const char *d = nullptr,
+                      const char *e = nullptr) {
+  return Cond{.op = Op::StrNotIn, .opt = opt, .a = a, .b = b, .c = c, .d = d, .e = e};
 }
 constexpr Cond IntIs(const char *opt, int n) {
   return Cond{.op = Op::IntEq, .opt = opt, .num = n};
@@ -89,13 +87,8 @@ constexpr Cond FeatNot(const char *feature) {
 }
 constexpr Cond Never() { return Cond{.op = Op::Never}; }
 
-// Whole-session predicate resolved by the caller's FeatureFn (UI side: the
-// plugin's IsFeatureSupported).  Unlike Feat() this is not a per-codec platform
-// capability but "which session kind will this setting produce".  Rows are
-// usable-state rows (conflict=false), so the condition must HOLD in the usable
-// state: TextureEncode() is true exactly when the session is a texture-import
-// one, and the AVC EncTools rows below therefore need FeatNot-shaped logic
-// expressed the other way round (they gray when this does NOT hold).
+// Whole-session predicate via FeatureFn (not a per-codec capability): true for texture-import
+// sessions. Usable-state rows (conflict=false) must hold in the usable state.
 constexpr Cond TextureEncode() { return Cond{.op = Op::Feature, .opt = "texture_encode"}; }
 
 enum class Action : uint8_t { Hide, Gray };
@@ -117,62 +110,58 @@ inline constexpr uint8_t kVP9 = CodecBit(QSV_CODEC_VP9);
 inline constexpr uint8_t kNoVP9 = static_cast<uint8_t>(kAVC | kAV1 | kHEVC);
 inline constexpr uint8_t kNoAVC = static_cast<uint8_t>(kAV1 | kHEVC | kVP9);
 
-struct Rule {
-  const char *option;              // target obs property name
-  uint8_t codecs;                  // bitmask, 0 = every codec
+// Compile-time spec; flattened into kRuleTables and never emitted
+struct RuleSpec {
+  const char *option;
+  uint8_t codecs;  // codec bitmask, 0 = all codecs
   Action action;
-  const char *neutral;             // parse-time sanitize value, nullptr = none
-  const char *reason;              // locale key appended to the "?" tooltip
-                                   // while the control is grayed, nullptr = none
-  bool conflict;                   // false: usable when ALL conds hold (default)
-                                   // true:  conds describe the CONFLICT state --
-                                   //        grayed/hidden when ALL of them hold
-                                   //        (lets a row express "A and B together
-                                   //        break it" without an OR of usable conds)
-  std::array<Cond, 6> conds;       // see `conflict` for semantics
+  const char *neutral;  // SanitizeConflicts value (nullptr = none)
+  const char *reason;  // locale key appended to "?" tooltip while grayed (nullptr = none)
+  bool conflict;  // false: usable when ALL conds hold; true: broken when ALL conds hold
+  std::array<Cond, 6> conds;
   uint8_t nconds;
 };
 
 template <typename... Cs>
   requires(sizeof...(Cs) <= 6 && (std::is_same_v<Cs, Cond> && ...))
-consteval Rule MakeRule(const char *option, uint8_t codecs, Action action,
-                        const char *neutral, Cs... conds) {
-  return Rule{.option = option,
-              .codecs = codecs,
-              .action = action,
-              .neutral = neutral,
-              .reason = nullptr,
-              .conflict = false,
-              .conds = {conds...},
-              .nconds = static_cast<uint8_t>(sizeof...(conds))};
+consteval RuleSpec MakeRule(const char *option, uint8_t codecs, Action action,
+                            const char *neutral, Cs... conds) {
+  return RuleSpec{.option = option,
+                  .codecs = codecs,
+                  .action = action,
+                  .neutral = neutral,
+                  .reason = nullptr,
+                  .conflict = false,
+                  .conds = {conds...},
+                  .nconds = static_cast<uint8_t>(sizeof...(conds))};
 }
 
-// attach a localized tooltip reason key to a rule
-consteval Rule WithReason(Rule R, const char *reason) {
+consteval RuleSpec WithReason(RuleSpec R, const char *reason) {
   R.reason = reason;
   return R;
 }
 
-// flip to conflict semantics: conds describe when the option is BROKEN
-// (unusable when all hold).  Needed when the usable state is an OR -- e.g.
-// b_frames is fine when low-power is off OR the GPU has VDEnc B-frames.
-consteval Rule WithConflict(Rule R) {
+// Flip conds to BROKEN state (needed when usable state is an OR of alternatives)
+consteval RuleSpec WithConflict(RuleSpec R) {
   R.conflict = true;
   return R;
 }
 
-// the table, grouped roughly like the settings UI
-
-// Expands to one Gray row that disables an EncTools option when the current
-// session is a frame-import (non-texture) one on AVC -- see the block comment
-// inside kRules for the evidence.  A macro (not a consteval helper) so the rows
-// keep their own braces inside the kRules initializer list.
+// Gray an EncTools option on AVC frame-import sessions (evidence in kRuleSpecs block below).
 #define ETEXTURE_RULES(Opt)                                                    \
   WithReason(MakeRule(Opt, kAVC, Action::Gray, nullptr, TextureEncode()),      \
              "RuleReason_ETFrameImport")
 
-inline constexpr Rule kRules[] = {
-    // rate control magnitudes (RC-driven -> Hide)
+// HEVC/AV1 silently ignores Enctools config unless LookAheadDepth > 0 (AVC has
+// no such gate). No Is("enctools", "ON") term: gating the master switch on its
+// own ON value would circularly lock it OFF (G26 already hides children at OFF).
+#define ELA_UNAVAILABLE_RULES(Opt)                                             \
+  WithReason(MakeRule(Opt, static_cast<uint8_t>(kHEVC | kAV1), Action::Gray,    \
+                      nullptr, Is("lookahead", "HQ")),                         \
+             "RuleReason_ETNoLookahead")
+
+// Edit rows here; scripts locate kRuleSpecs by name. Flattened into kRuleTables below.
+inline constexpr RuleSpec kRuleSpecs[] = {
     MakeRule("bitrate", kCodecsAll, Action::Hide, nullptr,
              NoneOf("rate_control", "CQP", "ICQ")),
     // MaxKbps is consumed by VBR/VCM/QVBR (defaults + level calc,
@@ -197,9 +186,7 @@ inline constexpr Rule kRules[] = {
 
     MakeRule("cqp_separate_ipb", kCodecsAll, Action::Hide, nullptr,
              Is("rate_control", "CQP")),
-    // qpi/qpp/qpb are sub-options of the separate-IPB toggle -> Hide (cascade).
-    // cqp_separate_ipb is an obs bool checkbox, hence BoolIs (string compares
-    // can never match a bool item).
+    // CQP separate-IPB children (BoolIs: obs bool items never match string compares)
     MakeRule("qpi", kCodecsAll, Action::Hide, nullptr,
              Is("rate_control", "CQP"), BoolIs("cqp_separate_ipb", true)),
     MakeRule("qpp", kCodecsAll, Action::Hide, nullptr,
@@ -208,6 +195,17 @@ inline constexpr Rule kRules[] = {
              Is("rate_control", "CQP"), BoolIs("cqp_separate_ipb", true)),
     MakeRule("cqp", kCodecsAll, Action::Hide, nullptr,
              Is("rate_control", "CQP"), BoolIs("cqp_separate_ipb", false)),
+
+    // num_ref_frame is mirrored to max(P, BL0, BL1) via ParamsVisibilityModifier
+    // so num_ref_frame-based rules still see the effective DPB size.
+    MakeRule("num_ref_frame", kCodecsAll, Action::Hide, nullptr,
+             BoolIs("ref_active_precise", false)),
+    MakeRule("ref_active_pl0", kCodecsAll, Action::Hide, nullptr,
+             BoolIs("ref_active_precise", true)),
+    MakeRule("ref_active_bl0", kCodecsAll, Action::Hide, nullptr,
+             BoolIs("ref_active_precise", true)),
+    MakeRule("ref_active_bl1", kCodecsAll, Action::Hide, nullptr,
+             BoolIs("ref_active_precise", true)),
 
     // HRD conformance only exists on HRD-capable BRC modes; AVC additionally
     // force-offs NalHrd under AVBR (h264_enc_common_hw.cpp:3339-3351, only
@@ -240,17 +238,10 @@ inline constexpr Rule kRules[] = {
                         NoneOf("rate_control", "ICQ", "QVBR")),
                "RuleReason_MBBRC"),
 
-    // MaxFrameSize survival matrices differ per codec (driver-side
-    // UserMaxFrameSizeSupport/SW-BRC gating is left to the driver):
-    // AVC clears it unconditionally under CBR/CQP (h264_enc_common_hw.cpp:752-760),
-    // HEVC keeps it only for VBR/QVBR (hevcehw_base_max_frame_size.cpp:57-85),
-    // AV1 keeps it ONLY under VBR -- it rides the TCBRC/MaxFrameSize upper
-    // bound (SetDefaults fills it solely when LowDelayBRC is ON, and values
-    // below the avg frame size are clipped UP; the TCBRC target itself is the
-    // avg frame size from bitrate/fps, av1ehw_base_general.cpp:2752-2756;
-    // av1ehw_base_max_frame_size.cpp:53-66,81-85 zeroes every other RC) --
-    // and the VP9 runtime ignores it entirely.
-    // The GAME_STREAMING wipe is AVC-only (:796-804).
+    // MaxFrameSize survival: AVC clears under CBR/CQP (h264_enc_common_hw.cpp:752-760, GAME_STREAMING
+    // wipe :796-804); HEVC keeps VBR/QVBR (hevcehw_base_max_frame_size.cpp:57-85); AV1 keeps VBR only
+    // (TCBRC avg frame size bound, av1ehw_base_general.cpp:2752-2756, av1ehw_base_max_frame_size.cpp:53-85);
+    // VP9 ignores it.
     MakeRule("max_frame_size_mode", kAVC, Action::Hide, nullptr,
              NoneOf("rate_control", "CQP", "CBR")),
     MakeRule("max_frame_size_mode", kHEVC, Action::Hide, nullptr,
@@ -301,15 +292,9 @@ inline constexpr Rule kRules[] = {
                         IsNot("scenario_info", "GAME_STREAMING")),
                "RuleReason_GSMaxFrame"),
 
-    // SkipFrame needs no RC rule: the runtime only drops it when the DDI
-    // lacks support AND RC != CQP (h264_enc_common_hw.cpp:4588 -- CQP is the
-    // EXEMPTED case), and HEVC validates the value domain only
-    // (hevcehw_base_legacy.cpp CheckSkipFrame).
-
-    // B-frames are meaningless under VCM (IPPP only: GopRefDist forced to 1,
-    // h264_enc_common_hw.cpp:4211-4215) -> Hide.  AdaptiveI/B only work
-    // through EncTools/ExtBRC-SCD and are suppressed by GOP_STRICT -> Gray.
-    // h264_enc_common_hw.cpp:4777-4825, hevcehw_base_enctools.cpp:385-388,454-460
+    // SkipFrame is only dropped by runtime when DDI lacks support AND RC != CQP (CQP exempt,
+    // h264_enc_common_hw.cpp:4588). B-frames: VCM is IPPP-only (GRD=1, h264_enc_common_hw.cpp:4211-4215);
+    // AdaptiveI/B need EncTools/ExtBRC-SCD and are suppressed by GOP_STRICT (h264_enc_common_hw.cpp:4777-4825).
     MakeRule("b_frames", kNoVP9, Action::Hide, nullptr,
              IsNot("rate_control", "VCM")),
     MakeRule("adaptive_b", kNoVP9, Action::Hide, nullptr,
@@ -349,14 +334,9 @@ inline constexpr Rule kRules[] = {
                                      IntUnder("b_frames", 2)),
                             "RuleReason_BPyramid")),
 
-    // lookahead: AVC on CBR/VBR/ICQ (internal.cpp SetEncoderParams promotes
-    // VBR/ICQ to the LA variants, CBR uses EncTools LAGS).  HEVC/AV1 hardware
-    // EncTools lookahead is gated in the EncTools layer -- GS scenario (LPLA)
-    // or, without it, GopRefDist in {2,4,8,16} + ExtBRC + scenario UNKNOWN
-    // (SW LA, hevcehw_base_enctools.cpp:272-285).  HEVC/AV1 additionally
-    // requires LowPower=ON in the plugin's own SetEncoderParams gate (it drops
-    // lookahead otherwise, user-log verified) -- hence the conflict gray row
-    // below (fires only when HQ/LP is actually picked, OFF stays clean).
+    // Lookahead: AVC on CBR/VBR/ICQ (VBR/ICQ promoted to LA RC, CBR uses EncTools LAGS). HEVC/AV1 hardware
+    // EncTools LA needs GS scenario (LPLA) or SW LA (GRD in {2,4,8,16} + ExtBRC + UNKNOWN,
+    // hevcehw_base_enctools.cpp:272-285), plus LowPower=ON in plugin (enforced by conflict row below).
     MakeRule("lookahead", kAVC, Action::Hide, "OFF",
              OneOf("rate_control", "CBR", "VBR", "ICQ")),
     // AVC lookahead rides the LA rate-control variants, and on a pre-DG2 VME
@@ -369,11 +349,22 @@ inline constexpr Rule kRules[] = {
                                      FeatNot("lp_b_frames"),
                                      IsNot("lookahead", "OFF")),
                             "RuleReason_LALowPower")),
+    // HEVC/AV1: visible on CBR/VBR (GS/LPLA hardware EncTools) and on
+    // ICQ/CQP/QVBR (SCD pre-enc route feeding the Enctools config -- the LPLA
+    // bLA gate is CBR/VBR-only, so the GS force is skipped there and the
+    // user's scenario stands).  AVBR doesn't exist for HEVC/AV1.
     MakeRule("lookahead", static_cast<uint8_t>(kHEVC | kAV1), Action::Hide,
-             "OFF", OneOf("rate_control", "CBR", "VBR"), Feat("enc_tools")),
+             "OFF",
+             OneOf("rate_control", "CBR", "VBR", "ICQ", "QVBR", "CQP"),
+             Feat("enc_tools")),
+    // LowPower coupling is GS/LPLA-specific (the -15 without it was observed
+    // on the GAME_STREAMING route): scope the gray to CBR/VBR so the ICQ SCD
+    // route (explicit Enctools config, non-GS scenario, probe-proven clean
+    // with LowPower=OFF) keeps the switch usable.
     WithConflict(WithReason(
         MakeRule("lookahead", static_cast<uint8_t>(kHEVC | kAV1), Action::Gray,
-                 nullptr, IsNot("low_power", "ON"), IsNot("lookahead", "OFF")),
+                 nullptr, IsNot("low_power", "ON"), IsNot("lookahead", "OFF"),
+                 OneOf("rate_control", "CBR", "VBR")),
         "RuleReason_LALowPower")),
     // LookAheadDS is AVC-only (mfxExtCodingOptionDDI); HEVC/AV1 pick the LA
     // scale internally, VP9 has none.  Sub-option of the lookahead switch -> Hide.
@@ -382,22 +373,27 @@ inline constexpr Rule kRules[] = {
     MakeRule("lookahead_ds", kNoAVC, Action::Hide, nullptr, Never()),
     MakeRule("la_depth", kCodecsAll, Action::Hide, nullptr,
              Is("lookahead", "HQ")),
-    // HEVC/AV1 lookahead dies with LowPower != ON (see above) -- gray the
-    // depth slider along with the switch (AVC's VME-path LA has no such tie).
-    WithReason(MakeRule("la_depth", static_cast<uint8_t>(kHEVC | kAV1),
-                        Action::Gray, nullptr, IsNot("low_power", "ON")),
-               "RuleReason_LALowPower"),
+    // HEVC/AV1 GS/LPLA lookahead dies with LowPower != ON (AVC VME LA has no such tie).
+    WithConflict(WithReason(
+        MakeRule("la_depth", static_cast<uint8_t>(kHEVC | kAV1), Action::Gray,
+                 nullptr, IsNot("low_power", "ON"),
+                 OneOf("rate_control", "CBR", "VBR")),
+        "RuleReason_LALowPower")),
 
-    // exists for every codec but must never show on VP9 (codec-driven -> Hide)
     MakeRule("lookahead", kVP9, Action::Hide, "OFF", Never()),
     MakeRule("min_qp", kVP9, Action::Hide, nullptr, Never()),
     MakeRule("max_qp", kVP9, Action::Hide, nullptr, Never()),
 
-    // enctools: master switch gated by RC mode + platform (TGL+); the config
-    // sub-options additionally need Windows (mfxExtEncToolsConfig is only
-    // attached there).  Children of the switch -> Hide; PEER conds stay Gray.
-    MakeRule("enctools", kNoVP9, Action::Hide, nullptr,
+    // EncTools master switch: children Hide, peer gates Gray. Config children need Windows (mfxExtEncToolsConfig
+    // attached on Windows only). AVC whitelist CBR/VBR/AVBR/QVBR (ICQ promotes to LA_ICQ killing ET BRC; frame-import
+    // AVC EncTools fails -16). HEVC/AV1 also allow ICQ/CQP/QVBR via SCD pre-enc (no RC gate except non-GS,
+    // mfx_enctools_common.cpp:208; GRD whitelist :259-267; probe_adb 2026-10-31 HEVC ICQ + AdaptiveB clean).
+    // CBR/VBR-only children (BRC/BufferHints/MBQP/CQM) stay grayed by their own rows.
+    MakeRule("enctools", kAVC, Action::Hide, nullptr,
              NoneOf("rate_control", "CQP", "ICQ", "VCM"),
+             Feat("enc_tools_config")),
+    MakeRule("enctools", static_cast<uint8_t>(kHEVC | kAV1), Action::Hide, nullptr,
+             NoneOf("rate_control", "VCM"),
              Feat("enc_tools_config")),
     MakeRule("enc_tools_scene_change", kNoVP9, Action::Hide, nullptr,
              Is("enctools", "ON"), Feat("enc_tools_config")),
@@ -419,12 +415,9 @@ inline constexpr Rule kRules[] = {
              Is("enctools", "ON"), Feat("enc_tools_config")),
     MakeRule("enc_tools_saliency_map_hint", kNoVP9, Action::Hide, nullptr,
              Is("enctools", "ON"), Feat("enc_tools_config")),
-    // runtime supported-config whitelist: BRC only fires for CBR/VBR,
-    // BRCBufferHints/AdaptiveMBQP need LookAheadDepth > GopRefDist (MBQP also
-    // MBBRC; both ride the BRC flag, so CBR/VBR too); HEVC additionally
-    // blocks adaptive-ref at TU7 or GOP_STRICT.  The b_frames>0 cond on
-    // adaptive_ref_b is a semantic proxy -- no B frames, nothing to adapt.
-    // enctools/src/mfx_enctools_common.cpp:253-277, hevcehw_base_enctools.cpp:186-196
+    // Runtime supportedConfig whitelist (mfx_enctools_common.cpp:253-277, hevcehw_base_enctools.cpp:186-196):
+    // BRC is CBR/VBR-only; BufferHints/MBQP need LA depth > GRD (MBQP also MBBRC); HEVC blocks adaptive-ref at
+    // TU7/GOP_STRICT. b_frames>0 on adaptive_ref_b is a semantic proxy (no B frames -> nothing to adapt).
     WithReason(MakeRule("enc_tools_brc", kNoVP9, Action::Gray, nullptr,
                         OneOf("rate_control", "CBR", "VBR")),
                "RuleReason_ETBRC"),
@@ -440,6 +433,17 @@ inline constexpr Rule kRules[] = {
     WithReason(MakeRule("enc_tools_adaptive_ref_b", kNoVP9, Action::Gray,
                         nullptr, IntOver("b_frames", 0)),
                "RuleReason_ETRefB"),
+    // AVC LA promotes VBR/ICQ to LA RC (encoder-internal.cpp:2953-2967), breaking the Enctools BRC consumer's
+    // CBR/VBR requirement: BRC flag is silently dropped and AdaptiveMBQP falls back to MBQPMode_None. CBR unaffected.
+    WithConflict(WithReason(MakeRule("enc_tools_brc", kAVC, Action::Gray,
+                                     nullptr, Is("lookahead", "HQ"),
+                                     OneOf("rate_control", "VBR", "ICQ")),
+                            "RuleReason_ETBRCLaPromoted")),
+    WithConflict(WithReason(MakeRule("enc_tools_adaptive_mbqp", kAVC,
+                                     Action::Gray, nullptr,
+                                     Is("lookahead", "HQ"),
+                                     OneOf("rate_control", "VBR", "ICQ")),
+                            "RuleReason_ETBRCLaPromoted")),
     // AV1: adaptive reference is disabled in EVERY scenario -- the SW path
     // force-offs it ("not supported for now",
     // av1ehw_base_enctools.cpp:344-347) and CorrectVideoParams gates it with a
@@ -482,9 +486,7 @@ inline constexpr Rule kRules[] = {
                                      Action::Gray, nullptr,
                                      IntIs("b_frames", 0)),
                             "RuleReason_ETRefB")),
-    // AdaptiveLTR: HEVC routes it through the same bAdaptiveRef gate
-    // (hevcehw_base_enctools.cpp:466); AV1 has its own
-    // !(GopOptFlag & STRICT) condition (av1ehw_base_enctools.cpp:392,401).
+    // Gates per hevcehw_base_enctools.cpp:466 and av1ehw_base_enctools.cpp:392,401.
     WithReason(MakeRule("enc_tools_adaptive_ltr",
                         static_cast<uint8_t>(kHEVC | kAV1), Action::Gray,
                         nullptr, IsNot("gop_opt_flag", "STRICT")),
@@ -497,14 +499,9 @@ inline constexpr Rule kRules[] = {
                         IsNot("target_usage", "TU7 (Veryfast)"),
                         IsNot("target_usage", "Fastest (TU6-TU7)")),
                "RuleReason_ETTU7"),
-    // Non-GS EncTools whitelist needs GopRefDist in {1,2,4,8,16}
-    // (mfx_enctools_common.cpp:259-263); GRD = b_frames+1
-    // (encoder-internal.cpp:3113), i.e. b_frames in {0,1,3,7,15}.  Other
-    // values silently kill every whitelisted sub-feature.  Expressed as the
-    // CONFLICT state (gray when b_frames > 0 AND not a whitelist value).
-    // enc_tools_brc is immune (BRC is set outside the GRD gate) and
-    // enc_tools_saliency_map_hint is not whitelisted at all (it rides the
-    // perc-enc prefilter path), so neither gets a row.
+    // Non-GS EncTools whitelist needs GRD in {1,2,4,8,16} (mfx_enctools_common.cpp:259-263), i.e. b_frames in
+    // {0,1,3,7,15} (GRD = b_frames+1). Other values silently kill whitelisted sub-features. Conflict: gray when
+    // b_frames > 0 outside set. (BRC is outside GRD gate; saliency hint rides perc-enc prefilter, both exempt.)
     WithConflict(WithReason(MakeRule("enc_tools_scene_change", kNoVP9,
                                      Action::Gray, nullptr,
                                      IntOver("b_frames", 0),
@@ -570,26 +567,12 @@ inline constexpr Rule kRules[] = {
                                      IntNe("b_frames", 15)),
                             "RuleReason_ETGOP")),
 
-    // AVC + EncTools on a FRAME-IMPORT session (OBS is not rendering on the
-    // Intel adapter, or the user pinned a non-automatic "Select GPU") cannot
-    // initialize at all: MFXVideoENCODE_Init returns
-    // MFX_ERR_UNDEFINED_BEHAVIOR (-16) for every sub-option combination,
-    // including a config buffer whose fields are all left UNKNOWN.
-    // Evidence: log/probe/probe_etbrc.cpp (attach EncTools buffer -> -16,
-    // without it -> 5), probe_etm.cpp (HEVC on the very same session
-    // initializes fine), probe_inject.cpp (injecting the runtime's own
-    // ETED/ETEA device+allocator buffers does not help).
-    // Root cause: the runtime fills MFX_EXTBUFF_ENCTOOLS_DEVICE from the
-    // session's D3D11 handle (mfx_h264_encode_hw.cpp:1246-1257) and the
-    // EncTools allocator lookup fails with -16 when that handle is 0 (on
-    // Windows the ETEA allocator is built internally from the device), while
-    // a frame-import session never gets a D3D11 device:
-    // MFXVideoCORE_GetHandle returns MFX_ERR_NOT_FOUND and
-    // MFXVideoCORE_SetHandle rejects the device with -16.  The texture path
-    // creates and binds that device (encoder-internal.cpp Init, texture
-    // branch) -- the frame-import path cannot.
-    // Gray (not Hide): the control stays visible with its value and explains
-    // itself, like the rest of the conflict rows.
+    // AVC + EncTools on a FRAME-IMPORT session (OBS not on Intel GPU, or non-AUTO Select GPU) always fails
+    // MFXVideoENCODE_Init with -16 (MFX_ERR_UNDEFINED_BEHAVIOR), even with all-UNKNOWN config.
+    // Probes: probe_etbrc.cpp (-16 with buffer, 5 without), probe_etm.cpp (HEVC fine on same session),
+    // probe_inject.cpp (ETED/ETEA injection no help). Cause: runtime fills MFX_EXTBUFF_ENCTOOLS_DEVICE from session
+    // D3D11 handle (mfx_h264_encode_hw.cpp:1246-1257); frame-import has no D3D11 device (GetHandle NOT_FOUND,
+    // SetHandle -16). Gray (not Hide) keeps control and its reason visible.
     ETEXTURE_RULES("enctools"),
     ETEXTURE_RULES("enc_tools_scene_change"),
     ETEXTURE_RULES("enc_tools_adaptive_ref_p"),
@@ -602,6 +585,20 @@ inline constexpr Rule kRules[] = {
     ETEXTURE_RULES("enc_tools_brc"),
     ETEXTURE_RULES("enc_tools_saliency_map_hint"),
 
+    // HEVC/AV1 need the lookahead actually running for Enctools to be consumed
+    // at all (see ELA_UNAVAILABLE_RULES).  enc_tools_brc_buffer_hints and
+    // enc_tools_adaptive_mbqp already carry their own depth-vs-b_frames
+    // condition, so they only need the master switch here.
+    ELA_UNAVAILABLE_RULES("enctools"),
+    ELA_UNAVAILABLE_RULES("enc_tools_scene_change"),
+    ELA_UNAVAILABLE_RULES("enc_tools_adaptive_ref_p"),
+    ELA_UNAVAILABLE_RULES("enc_tools_adaptive_ref_b"),
+    ELA_UNAVAILABLE_RULES("enc_tools_adaptive_ltr"),
+    ELA_UNAVAILABLE_RULES("enc_tools_adaptive_pyramid_quant_p"),
+    ELA_UNAVAILABLE_RULES("enc_tools_adaptive_pyramid_quant_b"),
+    ELA_UNAVAILABLE_RULES("enc_tools_brc"),
+    ELA_UNAVAILABLE_RULES("enc_tools_saliency_map_hint"),
+
     // intra refresh x B-frames is a hard mutex (runtime zeroes IntRefType); AVC
     // also needs NumRefFrame <= 1; VDEnc only does HORIZONTAL refresh.
     // h264_enc_common_hw.cpp:4283-4306, hevcehw_base_legacy.cpp:3874
@@ -611,21 +608,15 @@ inline constexpr Rule kRules[] = {
     WithReason(MakeRule("intra_ref_encoding", kHEVC, Action::Gray, "OFF",
                         IntIs("b_frames", 0)),
                "RuleReason_IntRef"),
-    // type/cycle_size/qp_delta are sub-options of the intra-ref switch -> Hide
     MakeRule("intra_ref_type", kNoVP9, Action::Hide, nullptr,
              Is("intra_ref_encoding", "ON")),
-    // No LowPower gray row here: the runtime clips only SLICE down to
-    // HORIZONTAL (h264_enc_common_hw.cpp:4283-4288) while the UI only ever
-    // offers VERTICAL/HORIZONTAL, and VERTICAL passes through on VDEnc AVC
-    // just like on HEVC, which has a full vertical code path
-    // (hevcehw_base_legacy.cpp:3853-3855,2151-2153).  AV1 has no intra
-    // refresh at all (group not created).
+    // No LowPower gray row: runtime only clips SLICE->HORIZONTAL (h264_enc_common_hw.cpp:4283-4288) and UI
+    // offers VERTICAL/HORIZONTAL which pass on VDEnc (hevcehw_base_legacy.cpp:3853-3855). AV1 has no intra refresh.
     MakeRule("intra_ref_cycle_size", kNoVP9, Action::Hide, nullptr,
              Is("intra_ref_encoding", "ON")),
     MakeRule("intra_ref_qp_delta", kNoVP9, Action::Hide, nullptr,
              Is("intra_ref_encoding", "ON")),
 
-    // vpp: filter sub-options are children of the vpp switch -> Hide; platform gates too
     MakeRule("detail", kCodecsAll, Action::Hide, nullptr, Is("vpp", "ON")),
     MakeRule("detail_factor", kCodecsAll, Action::Hide, nullptr,
              Is("vpp", "ON"), Is("detail", "ON")),
@@ -669,16 +660,10 @@ inline constexpr Rule kRules[] = {
     MakeRule("vpp_mctf_strength", kCodecsAll, Action::Hide, nullptr,
              Is("vpp", "ON"), Feat("vpp_mctf"), Is("vpp_mctf", "ON")),
 
-    // AVC extras: mv_cost_scaling_factor is the parameter panel of the GMBA switch -> Hide
     MakeRule("mv_cost_scaling_factor", kAVC, Action::Hide, nullptr,
              Is("global_motion_bias_adjustment", "ON")),
-    // Trellis has NO LowPower coupling in the runtime (the old "VDEnc ignores
-    // it" citation traced to SetLowPowerDefault, h264_enc_common_hw.cpp:1439,
-    // and the EnhancedEncInput gate is commented out at :4394-4398) -- keep
-    // only the platform floor: Sandy Bridge lacks trellis entirely
-    // (feature resolver).  The usable-condition must be the POSITIVE Feat:
-    // FeatNot here would invert the gate and hide the control on every
-    // trellis-capable platform while showing it on SNB (2026-09-29 audit fix).
+    // Trellis has no runtime LowPower gate (h264_enc_common_hw.cpp:1439 is SetLowPowerDefault, :4394-4398 commented
+    // out); only platform floor applies (SNB lacks trellis). Must use positive Feat (FeatNot would invert the gate).
     MakeRule("trellis", kAVC, Action::Hide, nullptr, Feat("trellis")),
     // AdaptiveCQM is only supported for GAME_STREAMING/REMOTE_GAMING on VDEnc;
     // the runtime force-disables it otherwise.
@@ -749,22 +734,132 @@ inline constexpr Rule kRules[] = {
                             "RuleReason_LPBFrames")),
 };
 
-// evaluation helpers
+// Packed runtime layout; condOffset indexes kRuleTables.conds.
+struct PackedCond {
+  const char *opt;
+  const char *str;   // StrEq/StrNe: value a; FieldGt: rhs option; else nullptr
+  int32_t num;       // Int* / BoolIs operand, or StrIn/StrNotIn index into strVals
+  uint8_t nvals;     // StrIn/StrNotIn: string count starting at num
+  Op op;
+};
+static_assert(sizeof(PackedCond) == 24, "PackedCond layout grew");
 
-inline bool CondHolds(const Cond &C, obs_data_t *Settings,
+struct Rule {
+  const char *option;
+  const char *neutral;
+  const char *reason;
+  uint16_t condOffset;
+  uint8_t codecs;
+  Action action;
+  bool conflict;
+  uint8_t nconds;
+};
+static_assert(sizeof(Rule) == 32, "Rule layout grew");
+
+consteval size_t PackedCondCount() {
+  size_t n = 0;
+  for (const auto &S : kRuleSpecs)
+    n += S.nconds;
+  return n;
+}
+
+consteval size_t StrValCount() {
+  size_t n = 0;
+  for (const auto &S : kRuleSpecs) {
+    for (uint8_t i = 0; i < S.nconds; ++i) {
+      const Cond &C = S.conds[i];
+      if (C.op == Op::StrIn || C.op == Op::StrNotIn)
+        n += static_cast<size_t>(C.a != nullptr) +
+             static_cast<size_t>(C.b != nullptr) +
+             static_cast<size_t>(C.c != nullptr) +
+             static_cast<size_t>(C.d != nullptr) +
+             static_cast<size_t>(C.e != nullptr);
+    }
+  }
+  return n;
+}
+
+struct RuleTables {
+  std::array<Rule, std::size(kRuleSpecs)> rules;
+  std::array<PackedCond, PackedCondCount()> conds;
+  std::array<const char *, StrValCount()> strVals;
+};
+
+consteval RuleTables BuildRuleTables() {
+  RuleTables T{};
+  size_t ci = 0, si = 0;
+  for (size_t r = 0; r < std::size(kRuleSpecs); ++r) {
+    const RuleSpec &S = kRuleSpecs[r];
+    T.rules[r] = Rule{.option = S.option,
+                      .neutral = S.neutral,
+                      .reason = S.reason,
+                      .condOffset = static_cast<uint16_t>(ci),
+                      .codecs = S.codecs,
+                      .action = S.action,
+                      .conflict = S.conflict,
+                      .nconds = S.nconds};
+    for (uint8_t i = 0; i < S.nconds; ++i) {
+      const Cond &C = S.conds[i];
+      PackedCond PC{.opt = C.opt,
+                    .str = nullptr,
+                    .num = C.num,
+                    .nvals = 0,
+                    .op = C.op};
+      switch (C.op) {
+      case Op::StrEq:
+      case Op::StrNe:
+        PC.str = C.a;
+        break;
+      case Op::FieldGt:
+        PC.str = C.rhs;
+        break;
+      case Op::StrIn:
+      case Op::StrNotIn: {
+        const size_t start = si;
+        const char *vals[5] = {C.a, C.b, C.c, C.d, C.e};
+        for (const char *v : vals)
+          if (v)
+            T.strVals[si++] = v;
+        PC.num = static_cast<int32_t>(start);
+        PC.nvals = static_cast<uint8_t>(si - start);
+        break;
+      }
+      default:
+        break;
+      }
+      T.conds[ci++] = PC;
+    }
+  }
+  return T;
+}
+
+inline constexpr RuleTables kRuleTables = BuildRuleTables();
+static_assert(std::size(kRuleTables.conds) < 65535 &&
+                  std::size(kRuleTables.strVals) < 65535,
+              "Rule pool overflowed 16-bit index range");
+
+inline constexpr const auto &kRules = kRuleTables.rules;
+
+inline bool CondHolds(const PackedCond &C, obs_data_t *Settings,
                       bool (*FeatureFn)(const char *)) {
   switch (C.op) {
   case Op::StrEq:
-    return std::string_view(obs_data_get_string(Settings, C.opt)) == C.a;
+    return std::string_view(obs_data_get_string(Settings, C.opt)) == C.str;
   case Op::StrNe:
-    return std::string_view(obs_data_get_string(Settings, C.opt)) != C.a;
+    return std::string_view(obs_data_get_string(Settings, C.opt)) != C.str;
   case Op::StrIn: {
     const std::string_view v = obs_data_get_string(Settings, C.opt);
-    return (C.a && v == C.a) || (C.b && v == C.b) || (C.c && v == C.c);
+    for (uint8_t i = 0; i < C.nvals; ++i)
+      if (const char *s = kRuleTables.strVals[C.num + i]; s && v == s)
+        return true;
+    return false;
   }
   case Op::StrNotIn: {
     const std::string_view v = obs_data_get_string(Settings, C.opt);
-    return !((C.a && v == C.a) || (C.b && v == C.b) || (C.c && v == C.c));
+    for (uint8_t i = 0; i < C.nvals; ++i)
+      if (const char *s = kRuleTables.strVals[C.num + i]; s && v == s)
+        return false;
+    return true;
   }
   case Op::IntEq:
     return obs_data_get_int(Settings, C.opt) == C.num;
@@ -775,7 +870,7 @@ inline bool CondHolds(const Cond &C, obs_data_t *Settings,
   case Op::IntLt:
     return obs_data_get_int(Settings, C.opt) < C.num;
   case Op::FieldGt:
-    return obs_data_get_int(Settings, C.opt) > obs_data_get_int(Settings, C.rhs);
+    return obs_data_get_int(Settings, C.opt) > obs_data_get_int(Settings, C.str);
   case Op::BoolIs:
     // obs bool items store true/false and obs_data_get_string returns "" for
     // them, so string comparisons can never match a checkbox
@@ -796,7 +891,7 @@ inline bool RuleUsable(const Rule &R, obs_data_t *Settings,
                        bool (*FeatureFn)(const char *)) {
   bool all = true;
   for (uint8_t i = 0; i < R.nconds; ++i) {
-    if (!CondHolds(R.conds[i], Settings, FeatureFn)) {
+    if (!CondHolds(kRuleTables.conds[R.condOffset + i], Settings, FeatureFn)) {
       all = false;
       break;
     }
@@ -805,19 +900,10 @@ inline bool RuleUsable(const Rule &R, obs_data_t *Settings,
   return R.conflict ? !all : all;
 }
 
-// UI side: Hide rows drive visibility, Gray rows drive the enabled state
-// (controls stay visible but dimmed, user value untouched); reason-bearing Gray
-// rows append the localized reason to the "?" tooltip while disabled.  FeatureFn
-// resolves Op::Feature conds.  Returns a signature of the resulting visual state
-// (per-row verdicts plus active tooltip reasons) so the caller can skip OBS's
-// expensive full properties rebuild when nothing actually changed.
-//
-// VisibleGray (optional) reports whether any currently-visible control ended
-// up disabled.  The OBS settings frontend force-enables every widget on every
-// edit (UpdateMultitrackVideo -> OBSPropertiesView::SetDisabled(false)) BEFORE
-// the modified callback runs, so a caller that skips the rebuild must still
-// force one while visible gray state exists: hidden or already-enabled
-// controls can't be damaged by that wipe, visible disabled ones can.
+// UI side: Hide rows drive visibility, Gray rows drive enabled state (value untouched); reason-bearing Gray
+// rows append reason to "?" tooltip. Returns a visual-state signature so caller can skip OBS properties rebuild.
+// VisibleGray (optional) reports if any visible control is disabled: OBS frontend force-enables all widgets via
+// SetDisabled(false) on every edit BEFORE modified callbacks run, so skipping rebuild is unsafe while gray exists.
 inline std::string ApplyToProperties(obs_properties_t *Props,
                                      obs_data_t *Settings,
                                      enum codec_enum Codec,
@@ -829,8 +915,7 @@ inline std::string ApplyToProperties(obs_properties_t *Props,
   if (VisibleGray)
     *VisibleGray = false;
 
-  // collect active reasons per option first so options with several conflict
-  // rows keep every applicable reason, not just the last one
+  // Collect all active reasons per option so multi-row conflicts keep every reason
   std::unordered_map<std::string_view, std::string> active;
   std::unordered_set<std::string_view> reason_options;
   for (const Rule &R : kRules) {
@@ -850,17 +935,15 @@ inline std::string ApplyToProperties(obs_properties_t *Props,
     s += obs_module_text(R.reason);
   }
 
-  // An option can carry several rows of the same action (e.g. a b_frames gate
-  // plus a TU7 gate on enc_tools_adaptive_ref_b) -- the verdicts AND together:
-  // every row must call the option usable for it to end up visible/enabled.
-  // Collect them first so the last row can't silently overwrite earlier ones.
+  // Multiple rows on one option AND together (all must judge usable); collect first so later rows
+  // cannot overwrite earlier verdicts.
   std::unordered_map<std::string_view, bool> visible;
   std::unordered_map<std::string_view, bool> enabled;
   for (const Rule &R : kRules) {
     if (R.codecs && !(R.codecs & bit))
       continue;
     if (!obs_properties_get(Props, R.option))
-      continue; // option not created for this codec / build
+      continue;
     const bool usable = RuleUsable(R, Settings, FeatureFn);
     auto [it, inserted] = (R.action == Action::Hide ? visible : enabled)
                               .try_emplace(R.option, true);
@@ -872,7 +955,7 @@ inline std::string ApplyToProperties(obs_properties_t *Props,
       continue;
     auto *p = obs_properties_get(Props, R.option);
     if (!p)
-      continue; // option not created for this codec / build
+      continue;
     const bool usable =
         R.action == Action::Hide ? visible[R.option] : enabled[R.option];
     sig += R.option;
@@ -902,8 +985,7 @@ inline std::string ApplyToProperties(obs_properties_t *Props,
     }
   }
 
-  // strip every reason line the table could have appended earlier, then
-  // re-append the active ones
+  // Strip all reason lines the table can add, then append active ones
   for (const auto option : reason_options) {
     // the views all come from string literals, data() is null-terminated
     auto *p = obs_properties_get(Props, option.data());
@@ -941,11 +1023,8 @@ inline std::string ApplyToProperties(obs_properties_t *Props,
   return sig;
 }
 
-// Parse side: snap unusable options with a `neutral` to that value before the
-// mfx params are built -- stale profiles can't trip MFX_ERR_UNSUPPORTED at Init
-// and combos the driver would silently ignore never reach it.  Covers both row
-// kinds (Hide = old-UI snap-back, Gray = hard-failure conflicts); options
-// without a neutral are left to the driver, which corrects them and logs it.
+// Parse side: snap unusable options that specify `neutral` to that value before building mfx params.
+// Options without `neutral` are left for the driver to correct at Init.
 inline void SanitizeConflicts(obs_data_t *Settings, enum codec_enum Codec,
                               bool (*FeatureFn)(const char *)) {
   const uint8_t bit = CodecBit(Codec);

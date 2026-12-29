@@ -373,7 +373,6 @@ private:
       Buffer->BufferSz = Size;
 
       if (IsPairedExtBuffer) {
-        // allocate the second buffer of the pair right after the first one
         Buffer = reinterpret_cast<mfxExtBuffer *>(new mfxU8[Size]);
         memset(Buffer, 0, Size);
         MFXExtBufferPool.push_back(Buffer);
@@ -383,7 +382,7 @@ private:
 
         RefreshBuffers();
         return MFXExtBufferPool[MFXExtBufferPool.size() -
-                         2]; // return a pointer to the first one
+                         2];
       }
 
       RefreshBuffers();

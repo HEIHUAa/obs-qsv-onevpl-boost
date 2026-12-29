@@ -38,7 +38,6 @@ private slots:
   void OnToggleAlwaysOnTop(Qt::CheckState State);
 
 public:
-  // Called from static frontend event callback; make public for access
   void LoadROIData();
   void ForceRefreshPreview();
 
@@ -72,9 +71,9 @@ private:
 
   QWidget *PreviewWidget;
   obs_display_t *PreviewDisplay;
-  QTimer *RefreshTimer;       // periodic preview refresh
+  QTimer *RefreshTimer;
 
-  // Prevents re-entrant textChanged → UpdatePreviewFromText while SetUIFromGlobalConfig holds the mutex
+  // Re-entrancy guard for textChanged -> UpdatePreviewFromText while GlobalROIConfigMutex is held.
   bool m_IsSettingText = false;
 
   // Cached gradient grid for DrawROIOverlay. Rebuilt when ROI data or output dims change.
@@ -85,9 +84,6 @@ private:
   bool m_CachedUseSegmented = false;
   size_t m_GridCacheHash = 0;
 
-  // Reusable GS_DYNAMIC vertex buffer for the ROI rects — created once and
-  // resized only when the rect count grows, instead of create/destroy per rect
-  // on the render thread every frame.
   gs_vertbuffer_t *m_CachedVB = nullptr;
   size_t m_CachedVBCapacity = 0;
 };

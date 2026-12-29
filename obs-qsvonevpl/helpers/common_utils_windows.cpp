@@ -9,7 +9,6 @@
 #pragma comment(lib, "dxgi.lib")
 #endif
 
-
 void Release() {
 #if defined(_WIN32) || defined(_WIN64)
 #endif

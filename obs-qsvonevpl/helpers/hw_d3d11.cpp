@@ -65,7 +65,8 @@ mfxStatus HWManager::CreateDevice(int dxgiAdapterIndex) {
       if (FAILED(HR)) {
         throw std::runtime_error("SetMultitHReadProtected error");
       }
-      D3D10Multithread->SetMultithreadProtected(true);
+      // Immediate context is serialized by Context->EncoderMutex; skip driver locks.
+      D3D10Multithread->SetMultithreadProtected(false);
       D3D10Multithread->Release();
 
       HWDeviceHandle = static_cast<mfxHDL>(HWDevice);
@@ -113,7 +114,6 @@ mfxStatus HWManager::AllocateTexturePool(MFXVideoParam &EncodeParams,
                                        mfxU16 NumSurfaces) {
   mfxStatus Status = MFX_ERR_NONE;
   HRESULT HR = S_OK;
-  // clear any existing textures first to prevent leaks on retries
   FreeTexturePool();
   DXGI_FORMAT Format;
   if (MFX_FOURCC_NV12 == EncodeParams.mfx.FrameInfo.FourCC) {
@@ -162,7 +162,6 @@ mfxStatus HWManager::AllocateTexturePool(MFXVideoParam &EncodeParams,
   if (NumSurfaces > 0) {
     Texture2DPoolSize = NumSurfaces;
   } else {
-    // legacy fallback: only used when caller doesn't provide NumSurfaces
     Texture2DPoolSize = static_cast<size_t>(
         static_cast<int>((std::ceil(EncodeParams.mfx.FrameInfo.FrameRateExtN /
                                    EncodeParams.mfx.FrameInfo.FrameRateExtD)) +
@@ -203,9 +202,8 @@ mfxStatus HWManager::AllocateTexturePool(MFXVideoParam &EncodeParams,
       }
       tinyTex->Release();
     }
-    // no Flush here: the pre-warm copies are async and the driver completes
-    // them in the background; an explicit Flush would block the caller for no
-    // benefit since the first real frame naturally drains the GPU pipeline
+    // No Flush here: pre-warm copies are async and the first real frame naturally drains the GPU
+    // pipeline; an explicit Flush would only stall the caller.
   }
 
   return Status;
@@ -213,7 +211,8 @@ mfxStatus HWManager::AllocateTexturePool(MFXVideoParam &EncodeParams,
 
 mfxStatus HWManager::CopyTexture(mfxSurfaceD3D11Tex2D &OuterTexture,
                                  void *TextureHandle, mfxU64 LockKey,
-                                 mfxU64 *NextKey) {
+                                 mfxU64 *NextKey,
+                                 ID3D11Texture2D *DstTexture) {
 
   IDXGIKeyedMutex *KeyedMutex = nullptr;
   ID3D11Texture2D *InputTexture = nullptr;
@@ -262,15 +261,17 @@ mfxStatus HWManager::CopyTexture(mfxSurfaceD3D11Tex2D &OuterTexture,
 
   // textures are the same size, so NULL SrcBox copies the full subresource
   // (faster than GetDesc + manual SrcBox every frame)
-  HWContext->CopySubresourceRegion(HWTexturePool[HWTextureCounter], 0, 0, 0, 0,
-                                   InputTexture, 0, nullptr);
+  ID3D11Texture2D *Target =
+      DstTexture ? DstTexture : HWTexturePool[HWTextureCounter];
+  HWContext->CopySubresourceRegion(Target, 0, 0, 0, 0, InputTexture, 0,
+                                   nullptr);
   KeyedMutex->ReleaseSync(*NextKey);
 
   profile_end("copy_tex");
 
-  OuterTexture.texture2D = HWTexturePool[HWTextureCounter];
+  OuterTexture.texture2D = Target;
 
-  if (++HWTextureCounter == HWTexturePool.size()) {
+  if (!DstTexture && ++HWTextureCounter == HWTexturePool.size()) {
     HWTextureCounter = 0;
   }
 
